@@ -1,7 +1,14 @@
 # Silent Hill: Shattered Memories, native for Windows
 
-A static recompilation of the Wii game (PAL, SHLPA4) into a Windows program. The game's own code is translated to
-C++ and compiled; a new runtime draws it with Vulkan and takes keyboard, mouse and controllers.
+**Play the Wii version of Silent Hill: Shattered Memories as a native Windows game, in up to 4K at 60 fps and more.**
+
+Silent Hill: Shattered Memories is a psychological horror game: Harry Mason searches a frozen town for his missing
+daughter, with a flashlight, a phone and no weapons. This project turns the Wii release (PAL, SHLPA4) into a Windows
+program. It is a static recompilation, not an emulator: the game's own code is translated to C++ once and compiled on
+your PC, and a new runtime takes the console's place, with Vulkan graphics, sound, saves and modern controls.
+
+The pointing, swinging and shaking of the Wii Remote is on keyboard and mouse or an Xbox or PlayStation controller, and
+the hints in the game show the buttons you use.
 
 <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
