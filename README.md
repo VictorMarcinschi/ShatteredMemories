@@ -12,6 +12,17 @@ the hints in the game show the buttons you use.
 
 <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
+<table>
+<tr>
+<td><a href="https://raw.githubusercontent.com/VictorMarcinschi/ShatteredMemories/main/screenshots/flashlight-in-the-snow.jpg"><img src="https://raw.githubusercontent.com/VictorMarcinschi/ShatteredMemories/main/screenshots/flashlight-in-the-snow.jpg" alt="Harry in a snowy yard at night with his flashlight; the hint shows the W key"></a></td>
+<td><a href="https://raw.githubusercontent.com/VictorMarcinschi/ShatteredMemories/main/screenshots/the-crash.jpg"><img src="https://raw.githubusercontent.com/VictorMarcinschi/ShatteredMemories/main/screenshots/the-crash.jpg" alt="The wrecked red car from above, Harry lying in the snow"></a></td>
+</tr>
+<tr>
+<td><a href="https://raw.githubusercontent.com/VictorMarcinschi/ShatteredMemories/main/screenshots/map-of-silent-hill.jpg"><img src="https://raw.githubusercontent.com/VictorMarcinschi/ShatteredMemories/main/screenshots/map-of-silent-hill.jpg" alt="A framed map of Silent Hill in the light of the flashlight"></a></td>
+<td><a href="https://raw.githubusercontent.com/VictorMarcinschi/ShatteredMemories/main/screenshots/settings-menu.jpg"><img src="https://raw.githubusercontent.com/VictorMarcinschi/ShatteredMemories/main/screenshots/settings-menu.jpg" alt="The settings page of the PC menu"></a></td>
+</tr>
+</table>
+
 - Resolution up to 4K, 60 to 240 frames per second at the right game speed
 - Keyboard and mouse, Xbox and PlayStation controllers, with matching pictures in the game's hints
 - F1 shows the current controls; everything can be rebound
