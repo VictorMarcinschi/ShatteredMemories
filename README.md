@@ -3,6 +3,8 @@
 A static recompilation of the Wii game (PAL, SHLPA4) into a Windows program. The game's own code is translated to
 C++ and compiled; a new runtime draws it with Vulkan and takes keyboard, mouse and controllers.
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 - Resolution up to 4K, 60 to 240 frames per second at the right game speed
 - Keyboard and mouse, Xbox and PlayStation controllers, with matching pictures in the game's hints
 - F1 shows the current controls; everything can be rebound
