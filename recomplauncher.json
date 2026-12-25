@@ -1,0 +1,833 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Silent Hill: Shattered Memories",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your PAL disc of Silent Hill: Shattered Memories (Wii, SHLPA4): the extracted Data Partition, or the disc image if Dolphin is installed.",
+      "help": "In Dolphin: Properties, Filesystem, right-click Data Partition, Extract Entire Partition. The set-up checks every file and keeps its own copy (3.5 GB).",
+      "formats": [
+        {
+          "type": "folder"
+        },
+        {
+          "type": "file",
+          "extensions": [
+            "iso",
+            "rvz",
+            "wbfs",
+            "gcz",
+            "wia"
+          ]
+        }
+      ],
+      "check": {
+        "file": "sys/main.dol",
+        "ids": [
+          "SHLPA4"
+        ]
+      },
+      "dumps": [
+        {
+          "name": "Europe",
+          "size": 4699979776,
+          "crc32": "28b32771"
+        }
+      ]
+    }
+  ],
+  "start": {
+    "program": [
+      "ShatteredMemories.exe"
+    ],
+    "args": [
+      "--play"
+    ]
+,
+    "opens": "game"
+  },
+  "prepare": {
+    "program": [
+      "ShatteredMemories.exe"
+    ],
+    "args": [
+      "--prepare",
+      "--game={input:game}"
+    ],
+    "label": "Building the game from your disc",
+    "done": [
+      "{install}/build/release/shsm_game.exe",
+      "{install}/gamedata/ready.txt"
+    ],
+    "keeps_copy": true
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/user/settings.ini"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "resolution",
+      "label": "Resolution",
+      "help": "What the game is drawn at. The Wii drew 640 x 480; Match Display follows your monitor, up to 4K.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Match Display",
+          "set": {
+            "video/resolution": "auto"
+          }
+        },
+        {
+          "label": "Wii (480 lines)",
+          "set": {
+            "video/resolution": "native"
+          }
+        },
+        {
+          "label": "720p",
+          "set": {
+            "video/resolution": "720p"
+          }
+        },
+        {
+          "label": "1080p",
+          "set": {
+            "video/resolution": "1080p"
+          }
+        },
+        {
+          "label": "1440p",
+          "set": {
+            "video/resolution": "1440p"
+          }
+        },
+        {
+          "label": "4K",
+          "set": {
+            "video/resolution": "4k"
+          }
+        }
+      ],
+      "defaults": {
+        "video/resolution": "auto"
+      }
+    },
+    {
+      "id": "fps",
+      "label": "Frame Rate",
+      "help": "The game measures time itself, so a higher rate is smoother and not faster. The Wii's is 60.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "60",
+          "set": {
+            "video/fps": "60"
+          }
+        },
+        {
+          "label": "75",
+          "set": {
+            "video/fps": "75"
+          }
+        },
+        {
+          "label": "90",
+          "set": {
+            "video/fps": "90"
+          }
+        },
+        {
+          "label": "120",
+          "set": {
+            "video/fps": "120"
+          }
+        },
+        {
+          "label": "144",
+          "set": {
+            "video/fps": "144"
+          }
+        },
+        {
+          "label": "165",
+          "set": {
+            "video/fps": "165"
+          }
+        },
+        {
+          "label": "240",
+          "set": {
+            "video/fps": "240"
+          }
+        }
+      ],
+      "defaults": {
+        "video/fps": "60"
+      }
+    },
+    {
+      "id": "fullscreen",
+      "label": "Fullscreen",
+      "help": "Fills the screen without a border. Big Picture mode always starts fullscreen.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "video/fullscreen": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "video/fullscreen": "0"
+          }
+        }
+      ],
+      "defaults": {
+        "video/fullscreen": "1"
+      }
+    },
+    {
+      "id": "smaa",
+      "label": "Edge Smoothing",
+      "help": "Smooths jagged edges in the picture (SMAA).",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "video/smaa": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "video/smaa": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "video/smaa": "0"
+      }
+    },
+    {
+      "id": "aniso",
+      "label": "Texture Filtering",
+      "help": "Keeps floors and walls sharp where you look along them.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Original",
+          "set": {
+            "video/aniso": "0"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "video/aniso": "4"
+          }
+        },
+        {
+          "label": "8x",
+          "set": {
+            "video/aniso": "8"
+          }
+        },
+        {
+          "label": "16x",
+          "set": {
+            "video/aniso": "16"
+          }
+        }
+      ],
+      "defaults": {
+        "video/aniso": "0"
+      }
+    },
+    {
+      "id": "sharpen",
+      "label": "Sharper Scaling",
+      "help": "A sharper filter where the drawn picture and your screen differ in size.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "video/sharpen": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "video/sharpen": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "video/sharpen": "0"
+      }
+    },
+    {
+      "id": "sound",
+      "label": "Sound",
+      "help": "Off closes the sound device altogether.",
+      "group": "Sound",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "sound/mute": "0"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "sound/mute": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "sound/mute": "0"
+      }
+    },
+    {
+      "id": "sound-delay",
+      "label": "Cutscene Sound Delay",
+      "help": "Cutscenes wait for the delay Windows measures for your device. More if lips move too early, less if they move too late.",
+      "group": "Sound",
+      "choices": [
+        {
+          "label": "200 ms less",
+          "set": {
+            "sound/delay": "-200"
+          }
+        },
+        {
+          "label": "150 ms less",
+          "set": {
+            "sound/delay": "-150"
+          }
+        },
+        {
+          "label": "100 ms less",
+          "set": {
+            "sound/delay": "-100"
+          }
+        },
+        {
+          "label": "50 ms less",
+          "set": {
+            "sound/delay": "-50"
+          }
+        },
+        {
+          "label": "As measured",
+          "set": {
+            "sound/delay": "0"
+          }
+        },
+        {
+          "label": "50 ms more",
+          "set": {
+            "sound/delay": "50"
+          }
+        },
+        {
+          "label": "100 ms more",
+          "set": {
+            "sound/delay": "100"
+          }
+        },
+        {
+          "label": "150 ms more",
+          "set": {
+            "sound/delay": "150"
+          }
+        },
+        {
+          "label": "200 ms more",
+          "set": {
+            "sound/delay": "200"
+          }
+        },
+        {
+          "label": "300 ms more",
+          "set": {
+            "sound/delay": "300"
+          }
+        },
+        {
+          "label": "500 ms more",
+          "set": {
+            "sound/delay": "500"
+          }
+        }
+      ],
+      "defaults": {
+        "sound/delay": "0"
+      }
+    },
+    {
+      "id": "prompts",
+      "label": "Button Pictures",
+      "help": "The game's hints show your keys or your controller's buttons, or the Wii Remote's.",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "My Controls",
+          "set": {
+            "controls/prompts": "1"
+          }
+        },
+        {
+          "label": "Wii Remote",
+          "set": {
+            "controls/prompts": "0"
+          }
+        }
+      ],
+      "defaults": {
+        "controls/prompts": "1"
+      }
+    },
+    {
+      "id": "prompts_device",
+      "label": "Pictures For",
+      "help": "Automatic follows whatever you used last.",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Automatic",
+          "set": {
+            "controls/prompts_device": "auto"
+          }
+        },
+        {
+          "label": "Keyboard and Mouse",
+          "set": {
+            "controls/prompts_device": "keyboard"
+          }
+        },
+        {
+          "label": "Xbox",
+          "set": {
+            "controls/prompts_device": "xbox"
+          }
+        },
+        {
+          "label": "PlayStation",
+          "set": {
+            "controls/prompts_device": "playstation"
+          }
+        }
+      ],
+      "defaults": {
+        "controls/prompts_device": "auto"
+      },
+      "when": {
+        "controls/prompts": "1"
+      }
+    },
+    {
+      "id": "mouse_sensitivity",
+      "label": "Mouse Sensitivity",
+      "help": "How far the pointer and the flashlight move with the mouse.",
+      "group": "Controls",
+      "slider": {
+        "key": "controls/mouse_sensitivity",
+        "min": 0.25,
+        "max": 4,
+        "step": 0.05,
+        "format": "%.2f"
+      },
+      "defaults": {
+        "controls/mouse_sensitivity": "1.00"
+      }
+    },
+    {
+      "id": "stick_sensitivity",
+      "label": "Stick Sensitivity",
+      "help": "How fast the right stick moves the pointer and the flashlight.",
+      "group": "Controls",
+      "slider": {
+        "key": "controls/stick_sensitivity",
+        "min": 0.25,
+        "max": 4,
+        "step": 0.05,
+        "format": "%.2f"
+      },
+      "defaults": {
+        "controls/stick_sensitivity": "1.00"
+      }
+    },
+    {
+      "id": "invert_y",
+      "label": "Invert Up and Down",
+      "help": "Moving up looks down.",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "controls/invert_y": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "controls/invert_y": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "controls/invert_y": "0"
+      }
+    },
+    {
+      "id": "rumble",
+      "label": "Rumble",
+      "help": "Vibration on Xbox and PlayStation controllers.",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "controls/rumble": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "controls/rumble": "0"
+          }
+        }
+      ],
+      "defaults": {
+        "controls/rumble": "1"
+      }
+    },
+    {
+      "id": "keys",
+      "label": "Keyboard & Mouse",
+      "help": "One input does one thing: take it off its old action first. Only pulling down an obstacle may share one.",
+      "group": "Controls",
+      "bindings": {
+        "separator": "|",
+        "max": 2,
+        "actions": [
+          {
+            "label": "Walk forward",
+            "key": "keys/forward"
+          },
+          {
+            "label": "Walk back",
+            "key": "keys/backward"
+          },
+          {
+            "label": "Walk left",
+            "key": "keys/left"
+          },
+          {
+            "label": "Walk right",
+            "key": "keys/right"
+          },
+          {
+            "label": "Action: open, climb, answer, select",
+            "key": "keys/action"
+          },
+          {
+            "label": "Zoom in (hold)",
+            "key": "keys/zoom"
+          },
+          {
+            "label": "Grab and move things (hold)",
+            "key": "keys/grab"
+          },
+          {
+            "label": "Run (hold)",
+            "key": "keys/run"
+          },
+          {
+            "label": "Flashlight on / off",
+            "key": "keys/flashlight"
+          },
+          {
+            "label": "Light / drop a flare",
+            "key": "keys/flare"
+          },
+          {
+            "label": "Phone; back in menus",
+            "key": "keys/phone"
+          },
+          {
+            "label": "Pause",
+            "key": "keys/pause"
+          },
+          {
+            "label": "Look behind",
+            "key": "keys/glance"
+          },
+          {
+            "label": "Phone: dial",
+            "key": "keys/dial"
+          },
+          {
+            "label": "Phone: map (GPS)",
+            "key": "keys/gps"
+          },
+          {
+            "label": "Phone: camera",
+            "key": "keys/camera"
+          },
+          {
+            "label": "Shake: pull things down, break free",
+            "key": "keys/shake"
+          },
+          {
+            "label": "Pull down an obstacle on the left",
+            "key": "keys/pull_left"
+          },
+          {
+            "label": "Pull down an obstacle on the right",
+            "key": "keys/pull_right"
+          },
+          {
+            "label": "Throw off to the left",
+            "key": "keys/swing_left"
+          },
+          {
+            "label": "Throw off to the right",
+            "key": "keys/swing_right"
+          },
+          {
+            "label": "Throw off forwards",
+            "key": "keys/swing_push"
+          },
+          {
+            "label": "Throw off backwards",
+            "key": "keys/swing_pull"
+          },
+          {
+            "label": "Turn a dial or object left",
+            "key": "keys/twist_left"
+          },
+          {
+            "label": "Turn a dial or object right",
+            "key": "keys/twist_right"
+          },
+          {
+            "label": "Delete a profile",
+            "key": "keys/button2"
+          }
+        ],
+        "names": {
+          "Return": "Enter",
+          "Escape": "Esc",
+          "Up": "UpArrow",
+          "Down": "DownArrow",
+          "Left": "LeftArrow",
+          "Right": "RightArrow",
+          "Mouse Left": "Mouse1",
+          "Mouse Right": "Mouse2",
+          "Mouse Middle": "Mouse3",
+          "Mouse 4": "Mouse4",
+          "Mouse 5": "Mouse5"
+        }
+      },
+      "defaults": {
+        "keys/forward": "W",
+        "keys/backward": "S",
+        "keys/left": "A",
+        "keys/right": "D",
+        "keys/action": "Mouse1|E",
+        "keys/zoom": "Mouse2",
+        "keys/grab": "Mouse3|G",
+        "keys/run": "Shift",
+        "keys/flashlight": "F",
+        "keys/flare": "Q",
+        "keys/phone": "Tab|Backspace",
+        "keys/pause": "Esc",
+        "keys/glance": "C",
+        "keys/dial": "T",
+        "keys/gps": "M",
+        "keys/camera": "V",
+        "keys/shake": "Space",
+        "keys/pull_left": "Q",
+        "keys/pull_right": "E",
+        "keys/swing_left": "LeftArrow",
+        "keys/swing_right": "RightArrow",
+        "keys/swing_push": "UpArrow",
+        "keys/swing_pull": "DownArrow",
+        "keys/twist_left": "Z",
+        "keys/twist_right": "X",
+        "keys/button2": "Delete"
+      }
+    },
+    {
+      "id": "pad",
+      "label": "Controller",
+      "help": "Buttons by their Xbox names. The sticks walk, look and make the throw and turn moves.",
+      "group": "Controls",
+      "bindings": {
+        "separator": "|",
+        "max": 2,
+        "actions": [
+          {
+            "label": "Action: open, climb, answer, select",
+            "key": "pad/action",
+            "pad": true
+          },
+          {
+            "label": "Zoom in (hold)",
+            "key": "pad/zoom",
+            "pad": true
+          },
+          {
+            "label": "Grab and move things (hold)",
+            "key": "pad/grab",
+            "pad": true
+          },
+          {
+            "label": "Run (hold)",
+            "key": "pad/run",
+            "pad": true
+          },
+          {
+            "label": "Flashlight on / off",
+            "key": "pad/flashlight",
+            "pad": true
+          },
+          {
+            "label": "Light / drop a flare",
+            "key": "pad/flare",
+            "pad": true
+          },
+          {
+            "label": "Phone; back in menus",
+            "key": "pad/phone",
+            "pad": true
+          },
+          {
+            "label": "Pause",
+            "key": "pad/pause",
+            "pad": true
+          },
+          {
+            "label": "Look behind",
+            "key": "pad/glance",
+            "pad": true
+          },
+          {
+            "label": "Phone: dial",
+            "key": "pad/dial",
+            "pad": true
+          },
+          {
+            "label": "Phone: map (GPS)",
+            "key": "pad/gps",
+            "pad": true
+          },
+          {
+            "label": "Phone: camera",
+            "key": "pad/camera",
+            "pad": true
+          },
+          {
+            "label": "Shake: pull things down, break free",
+            "key": "pad/shake",
+            "pad": true
+          },
+          {
+            "label": "Pull down an obstacle on the left",
+            "key": "pad/pull_left",
+            "pad": true
+          },
+          {
+            "label": "Pull down an obstacle on the right",
+            "key": "pad/pull_right",
+            "pad": true
+          },
+          {
+            "label": "Delete a profile",
+            "key": "pad/button2",
+            "pad": true
+          }
+        ]
+      },
+      "defaults": {
+        "pad/action": "A",
+        "pad/zoom": "LT",
+        "pad/grab": "RB",
+        "pad/run": "RT",
+        "pad/flashlight": "X",
+        "pad/flare": "Y",
+        "pad/phone": "B",
+        "pad/pause": "Start",
+        "pad/glance": "Down",
+        "pad/dial": "Up",
+        "pad/gps": "Left",
+        "pad/camera": "Right",
+        "pad/shake": "RS",
+        "pad/pull_left": "LB",
+        "pad/pull_right": "RB",
+        "pad/button2": "Back"
+      }
+    }
+  ],
+  "saves": [
+    "{data}/user/nand/title/00010000/53484c50/data"
+  ],
+  "folders": {
+    "game": [
+      {
+        "path": "{install}/gamedata"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{data}/user/logs"
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "logs",
+      "label": "Open Logs Folder",
+      "help": "The game's log of the last five runs.",
+      "open": "logs"
+    }
+  ],
+  "exit_codes": {
+    "20": "The game isn't built on this PC yet. Press Set Up on its page.",
+    "21": "Windows could not start the game program. A virus scanner may have removed it: set the game up again."
+  },
+  "system": {
+    "windows": {
+      "version": "10",
+      "graphics": {
+        "vulkan": "1.3"
+      }
+    },
+    "minimum": {
+      "os": "Windows 10 or 11, 64-bit",
+      "cpu": "A processor with AVX2 and FMA",
+      "cpu_features": [
+        "avx2"
+      ],
+      "gpu": "A graphics card with Vulkan 1.3",
+      "storage": "About 8 GB"
+    },
+    "notes": "The game is built on your PC, which needs Visual Studio 2022 or newer (or its Build Tools) with \"Desktop development with C++\", \"C++ Clang tools\" and \"C++ CMake tools\", and the Vulkan SDK. Windows only: the set-up does not run through Proton."
+  }
+}
