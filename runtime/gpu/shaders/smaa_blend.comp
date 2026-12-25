@@ -1,0 +1,36 @@
+#version 460
+// SMAA 1x, pass 3: neighbourhood blending (runtime/gpu/post.cpp, SHSM_SMAA=1; SMAA reference algorithm, MIT,
+// third_party/smaa). Each pixel mixes with its neighbour across the strongest edge by the weights of pass 2.
+// Only the colour is blended: the EFB's alpha is game data (destination alpha, bloom masks) and is kept.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D colorTex;  // linear
+layout(binding = 1) uniform sampler2D blendTex;  // linear
+layout(binding = 3, rgba8) uniform writeonly image2D outImg;
+layout(push_constant) uniform P {
+  ivec4 rect;
+  vec4 metrics;
+} pc;
+
+void main() {
+  if (any(greaterThanEqual(ivec2(gl_GlobalInvocationID.xy), pc.rect.zw))) return;
+  const ivec2 p = ivec2(gl_GlobalInvocationID.xy) + pc.rect.xy;
+  const vec4 m = pc.metrics;
+  const vec2 uv = (vec2(p) + 0.5) * m.xy;
+  const vec4 off = m.xyxy * vec4(1.0, 0.0, 0.0, 1.0) + uv.xyxy;
+  vec4 a;
+  a.x = textureLod(blendTex, off.xy, 0.0).a;  // right
+  a.y = textureLod(blendTex, off.zw, 0.0).g;  // below
+  a.wz = textureLod(blendTex, uv, 0.0).xz;    // own top / left
+  const vec4 orig = texelFetch(colorTex, p, 0);
+  if (dot(a, vec4(1.0)) < 1e-5) {
+    imageStore(outImg, p, orig);
+    return;
+  }
+  const bool h = max(a.x, a.z) > max(a.y, a.w);
+  const vec4 bo = h ? vec4(a.x, 0.0, a.z, 0.0) : vec4(0.0, a.y, 0.0, a.w);
+  vec2 bw = h ? a.xz : a.yw;
+  bw /= bw.x + bw.y;
+  const vec4 bc = bo * vec4(m.xy, -m.xy) + uv.xyxy;
+  const vec3 c = bw.x * textureLod(colorTex, bc.xy, 0.0).rgb + bw.y * textureLod(colorTex, bc.zw, 0.0).rgb;
+  imageStore(outImg, p, vec4(c, orig.a));
+}

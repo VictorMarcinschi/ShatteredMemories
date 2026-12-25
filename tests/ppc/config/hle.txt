@@ -1,0 +1,2 @@
+# HLE list for the instruction semantics tests: none (the test programs call no OS code).
+# symbols.txt beside it is read by the recompiler as the runtime's title symbols.

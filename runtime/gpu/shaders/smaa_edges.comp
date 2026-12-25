@@ -1,0 +1,38 @@
+#version 460
+// SMAA 1x, pass 1: luma edge detection (runtime/gpu/post.cpp, SHSM_SMAA=1). A GLSL compute version of the
+// SMAA algorithm (Jimenez, Echevarria, Sousa, Gutierrez, "SMAA: Enhanced Subpixel Morphological Antialiasing",
+// 2012; reference implementation MIT, third_party/smaa/LICENSE.txt), "high" settings, no diagonal patterns.
+// Vulkan addresses textures top-down like Direct3D, so the reference's Direct3D conventions apply unchanged.
+// Writes r = an edge on the pixel's left, g = on its top; the edges image is cleared before.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D colorTex;
+layout(binding = 3, rg8) uniform writeonly image2D edgesImg;
+layout(push_constant) uniform P {
+  ivec4 rect;    // region in pixels of the images: x0, y0, w, h
+  vec4 metrics;  // 1 / width, 1 / height, width, height of the images
+} pc;
+
+const float kThreshold = 0.1;
+const float kLocalContrast = 2.0;
+
+float lum(vec2 uv) { return dot(textureLod(colorTex, uv, 0.0).rgb, vec3(0.2126, 0.7152, 0.0722)); }
+
+void main() {
+  if (any(greaterThanEqual(ivec2(gl_GlobalInvocationID.xy), pc.rect.zw))) return;
+  const ivec2 p = ivec2(gl_GlobalInvocationID.xy) + pc.rect.xy;
+  const vec2 m = pc.metrics.xy, uv = (vec2(p) + 0.5) * m;
+  const float L = lum(uv), Lleft = lum(uv + vec2(-m.x, 0.0)), Ltop = lum(uv + vec2(0.0, -m.y));
+  vec4 delta;
+  delta.xy = abs(L - vec2(Lleft, Ltop));
+  vec2 edges = step(vec2(kThreshold), delta.xy);
+  if (edges.x + edges.y == 0.0) return;
+  const float Lright = lum(uv + vec2(m.x, 0.0)), Lbottom = lum(uv + vec2(0.0, m.y));
+  delta.zw = abs(L - vec2(Lright, Lbottom));
+  vec2 maxDelta = max(delta.xy, delta.zw);
+  const float Lleftleft = lum(uv + vec2(-2.0 * m.x, 0.0)), Ltoptop = lum(uv + vec2(0.0, -2.0 * m.y));
+  delta.zw = abs(vec2(Lleft, Ltop) - vec2(Lleftleft, Ltoptop));
+  maxDelta = max(maxDelta, delta.zw);
+  const float finalDelta = max(maxDelta.x, maxDelta.y);
+  edges *= step(vec2(finalDelta), kLocalContrast * delta.xy);
+  imageStore(edgesImg, p, vec4(edges, 0.0, 0.0));
+}

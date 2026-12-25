@@ -1,0 +1,46 @@
+// EFB copy to texture, step 2 (when a draw samples it): encoded texels -> RGBA8 as the texture
+// decoder (texture_decode.cpp) would read the same bytes in the sampled texture format.
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, r32ui) uniform readonly uimage2D enc;
+layout(binding = 1, rgba8) uniform writeonly image2D dst;
+#ifdef SHSM_PAL
+// C4 / C8 lookups of a copy (SHSM_EFB_PAL=1): the copy's 4 / 8-bit texels are palette indices; the
+// palette (TMEM, decoded to RGBA8 on the CPU: R in bits 0-7 ... A in 24-31) is filled per decoded image.
+layout(binding = 2) readonly buffer Pal { uint pal[256]; };
+#endif
+layout(push_constant) uniform P {
+  ivec4 a;  // w, h, texture format, 1 for a shadow map with its low depth byte in blue
+} p;
+
+uint x3(uint v) { return (v << 5) | (v << 2) | (v >> 1); }
+uint x4(uint v) { return v * 17u; }
+uint x5(uint v) { return (v << 3) | (v >> 2); }
+uint x6(uint v) { return (v << 2) | (v >> 4); }
+
+void main() {
+  ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+  if (t.x >= p.a.x || t.y >= p.a.y) return;
+  uint e = imageLoad(enc, t).r;
+  uvec4 c = uvec4(255u);
+  switch (p.a.z) {
+    case 0x0: c = uvec4(x4(e & 15u)); break;                                        // I4
+    case 0x1: c = uvec4(e & 255u); break;                                           // I8
+    case 0x2: { uint l = x4(e & 15u); c = uvec4(l, l, l, x4((e >> 4) & 15u)); break; }  // IA4
+    case 0x3: { uint i = e & 255u; c = uvec4(i, i, p.a.w != 0 ? (e >> 16) & 255u : i, (e >> 8) & 255u); break; }        // IA8
+    case 0x4: c = uvec4(x5((e >> 11) & 31u), x6((e >> 5) & 63u), x5(e & 31u), 255u); break;  // RGB565
+    case 0x5:                                                                       // RGB5A3
+      if ((e & 0x8000u) != 0u) c = uvec4(x5((e >> 10) & 31u), x5((e >> 5) & 31u), x5(e & 31u), 255u);
+      else c = uvec4(x4((e >> 8) & 15u), x4((e >> 4) & 15u), x4(e & 15u), x3((e >> 12) & 7u));
+      break;
+    case 0x6: c = uvec4((e >> 16) & 255u, (e >> 8) & 255u, e & 255u, e >> 24); break;  // RGBA8
+#ifdef SHSM_PAL
+    case 0x8: case 0x9: {  // C4 / C8
+      uint q = pal[p.a.z == 8 ? (e & 15u) : (e & 255u)];
+      c = uvec4(q & 255u, (q >> 8) & 255u, (q >> 16) & 255u, q >> 24);
+      break;
+    }
+#endif
+  }
+  imageStore(dst, t, vec4(c) / 255.0);
+}

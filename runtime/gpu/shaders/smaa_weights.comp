@@ -1,0 +1,146 @@
+#version 460
+// SMAA 1x, pass 2: blending weights (runtime/gpu/post.cpp, SHSM_SMAA=1; algorithm and lookup textures from
+// the SMAA reference implementation, MIT, third_party/smaa). For each edge pixel: search along the edge both
+// ways (bilinear fetches read two edge pixels at once, the search texture decodes them), read the crossing
+// edges at both ends, look the coverage up in the area texture, round corners. No diagonal patterns.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D edgesTex;   // linear
+layout(binding = 1) uniform sampler2D areaTex;    // linear, 160 x 560 RG8
+layout(binding = 2) uniform sampler2D searchTex;  // point, 64 x 16 R8
+layout(binding = 3, rgba8) uniform writeonly image2D blendImg;
+layout(push_constant) uniform P {
+  ivec4 rect;
+  vec4 metrics;
+} pc;
+
+const int kMaxSearchSteps = 16;
+const float kAreaMaxDistance = 16.0;
+const vec2 kAreaPixel = 1.0 / vec2(160.0, 560.0);
+const float kAreaSubtex = 1.0 / 7.0;
+const vec2 kSearchSize = vec2(66.0, 33.0);
+const vec2 kSearchPacked = vec2(64.0, 16.0);
+const float kCornerRounding = 25.0 / 100.0;
+
+float search_length(vec2 e, float offset) {
+  vec2 scale = kSearchSize * vec2(0.5, -1.0);
+  vec2 bias = kSearchSize * vec2(offset, 1.0);
+  scale += vec2(-1.0, 1.0);
+  bias += vec2(0.5, -0.5);
+  scale /= kSearchPacked;
+  bias /= kSearchPacked;
+  return textureLod(searchTex, scale * e + bias, 0.0).r;
+}
+
+float search_x_left(vec2 uv, float end) {
+  vec2 e = vec2(0.0, 1.0);
+  while (uv.x > end && e.g > 0.8281 && e.r == 0.0) {
+    e = textureLod(edgesTex, uv, 0.0).rg;
+    uv -= vec2(2.0, 0.0) * pc.metrics.xy;
+  }
+  const float offset = -(255.0 / 127.0) * search_length(e, 0.0) + 3.25;
+  return pc.metrics.x * offset + uv.x;
+}
+
+float search_x_right(vec2 uv, float end) {
+  vec2 e = vec2(0.0, 1.0);
+  while (uv.x < end && e.g > 0.8281 && e.r == 0.0) {
+    e = textureLod(edgesTex, uv, 0.0).rg;
+    uv += vec2(2.0, 0.0) * pc.metrics.xy;
+  }
+  const float offset = -(255.0 / 127.0) * search_length(e, 0.5) + 3.25;
+  return -pc.metrics.x * offset + uv.x;
+}
+
+float search_y_up(vec2 uv, float end) {
+  vec2 e = vec2(1.0, 0.0);
+  while (uv.y > end && e.r > 0.8281 && e.g == 0.0) {
+    e = textureLod(edgesTex, uv, 0.0).rg;
+    uv -= vec2(0.0, 2.0) * pc.metrics.xy;
+  }
+  const float offset = -(255.0 / 127.0) * search_length(e.gr, 0.0) + 3.25;
+  return pc.metrics.y * offset + uv.y;
+}
+
+float search_y_down(vec2 uv, float end) {
+  vec2 e = vec2(1.0, 0.0);
+  while (uv.y < end && e.r > 0.8281 && e.g == 0.0) {
+    e = textureLod(edgesTex, uv, 0.0).rg;
+    uv += vec2(0.0, 2.0) * pc.metrics.xy;
+  }
+  const float offset = -(255.0 / 127.0) * search_length(e.gr, 0.5) + 3.25;
+  return -pc.metrics.y * offset + uv.y;
+}
+
+vec2 area(vec2 dist, float e1, float e2) {
+  vec2 tc = vec2(kAreaMaxDistance) * round(4.0 * vec2(e1, e2)) + dist;
+  tc = kAreaPixel * tc + 0.5 * kAreaPixel;
+  tc.y += kAreaSubtex * 0.0;  // SMAA 1x: subsample index 0
+  return textureLod(areaTex, tc, 0.0).rg;
+}
+
+void corner_h(inout vec2 weights, vec4 tc, vec2 d) {
+  const vec2 leftRight = step(d.xy, d.yx);
+  vec2 rounding = (1.0 - kCornerRounding) * leftRight;
+  rounding /= leftRight.x + leftRight.y;
+  vec2 factor = vec2(1.0);
+  factor.x -= rounding.x * textureLodOffset(edgesTex, tc.xy, 0.0, ivec2(0, 1)).r;
+  factor.x -= rounding.y * textureLodOffset(edgesTex, tc.zw, 0.0, ivec2(1, 1)).r;
+  factor.y -= rounding.x * textureLodOffset(edgesTex, tc.xy, 0.0, ivec2(0, -2)).r;
+  factor.y -= rounding.y * textureLodOffset(edgesTex, tc.zw, 0.0, ivec2(1, -2)).r;
+  weights *= clamp(factor, 0.0, 1.0);
+}
+
+void corner_v(inout vec2 weights, vec4 tc, vec2 d) {
+  const vec2 leftRight = step(d.xy, d.yx);
+  vec2 rounding = (1.0 - kCornerRounding) * leftRight;
+  rounding /= leftRight.x + leftRight.y;
+  vec2 factor = vec2(1.0);
+  factor.x -= rounding.x * textureLodOffset(edgesTex, tc.xy, 0.0, ivec2(1, 0)).g;
+  factor.x -= rounding.y * textureLodOffset(edgesTex, tc.zw, 0.0, ivec2(1, 1)).g;
+  factor.y -= rounding.x * textureLodOffset(edgesTex, tc.xy, 0.0, ivec2(-2, 0)).g;
+  factor.y -= rounding.y * textureLodOffset(edgesTex, tc.zw, 0.0, ivec2(-2, 1)).g;
+  weights *= clamp(factor, 0.0, 1.0);
+}
+
+void main() {
+  if (any(greaterThanEqual(ivec2(gl_GlobalInvocationID.xy), pc.rect.zw))) return;
+  const ivec2 p = ivec2(gl_GlobalInvocationID.xy) + pc.rect.xy;
+  const vec4 m = pc.metrics;
+  const vec2 uv = (vec2(p) + 0.5) * m.xy, pixcoord = vec2(p) + 0.5;
+  const vec4 off0 = uv.xyxy + m.xyxy * vec4(-0.25, -0.125, 1.25, -0.125);
+  const vec4 off1 = uv.xyxy + m.xyxy * vec4(-0.125, -0.25, -0.125, 1.25);
+  const vec4 off2 = vec4(off0.xz, off1.yw) + vec4(-2.0, 2.0, -2.0, 2.0) * m.xxyy * float(kMaxSearchSteps);
+  vec4 weights = vec4(0.0);
+  const vec2 e = texelFetch(edgesTex, p, 0).rg;
+  if (e.g > 0.0) {  // an edge on the top
+    vec2 d;
+    vec3 coords;
+    coords.x = search_x_left(off0.xy, off2.x);
+    coords.y = off1.y;
+    d.x = coords.x;
+    const float e1 = textureLod(edgesTex, coords.xy, 0.0).r;
+    coords.z = search_x_right(off0.zw, off2.y);
+    d.y = coords.z;
+    d = abs(round(m.zz * d - pixcoord.xx));
+    const float e2 = textureLodOffset(edgesTex, coords.zy, 0.0, ivec2(1, 0)).r;
+    weights.rg = area(sqrt(d), e1, e2);
+    coords.y = uv.y;
+    corner_h(weights.rg, coords.xyzy, d);
+  }
+  if (e.r > 0.0) {  // an edge on the left
+    vec2 d;
+    vec3 coords;
+    coords.y = search_y_up(off1.xy, off2.z);
+    coords.x = off0.x;
+    d.x = coords.y;
+    const float e1 = textureLod(edgesTex, coords.xy, 0.0).g;
+    coords.z = search_y_down(off1.zw, off2.w);
+    d.y = coords.z;
+    d = abs(round(m.ww * d - pixcoord.yy));
+    const float e2 = textureLodOffset(edgesTex, coords.xz, 0.0, ivec2(0, 1)).g;
+    weights.ba = area(sqrt(d), e1, e2);
+    coords.x = uv.x;
+    corner_v(weights.ba, coords.xyxz, d);
+  }
+  imageStore(blendImg, p, weights);
+}

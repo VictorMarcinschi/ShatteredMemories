@@ -1,0 +1,74 @@
+# Changes
+
+## 0.1.9
+
+- The game's main menu has a third line, "Quit to Desktop", in the language of the game. It closes the PC menu too.
+- RecompLauncher: the two buttons for pulling down obstacles can be changed there as well, and its page says that Play
+  goes straight into the game.
+
+## 0.1.8
+
+- Pulling obstacles down in a chase takes one button: LB when it stands on the left, RB on the right (L1 / R1, on the
+  keyboard Q / E). The game's hint shows the button, and its arrow points at the obstacle. The controls page can change them.
+- Shaking a pursuer off while climbing or crawling works the way it does when one jumps Harry: push a stick, W A S D, an
+  arrow key or the mouse, any way. The shake button (a click of the right stick, Space) does too. The game gives a little
+  over a second for it.
+
+## 0.1.7
+
+- Throwing pursuers off: while one holds Harry, push either stick the way it is to go; on the keyboard W A S D, the arrow
+  keys or a flick of the mouse. Pushing again, or holding on, tries again. LB + right stick still works.
+- The phone's camera shows its picture. Copies of a picture without transparency were taken over as see-through.
+- Leaving the game alone for a few minutes no longer brings up the "Wii Remote disconnected" message: the game switched
+  the idle remote off, and nothing could switch it on again. If the link is ever closed, the remote now comes back.
+- Fixed a crash that could come when a movie started, for one the title screen's after five minutes without a press.
+
+## 0.1.6
+
+- The game's own hints show the new control: "A + LT + LS Grab" and "A + LT + LS Turn" (the mouse on the keyboard), the
+  left stick beside "Tilt" for mementos, and the lesson and the Hints page about holding things say so too.
+
+## 0.1.5
+
+- On a controller the left stick pulls and turns what you hold, so the right thumb can stay on A (hold A + LT, or RB).
+  RT + left stick turns an object in the hand. Walking waits meanwhile; the right stick still works as before.
+
+## 0.1.4
+
+- The sound no longer comes before the lips in cutscenes. 0.1.3 added a guessed delay on top of the measured one; now only
+  the measured one counts. It also stays right after a dropout and while other programs play sound: Windows then named
+  40 ms where one pair of headphones took 224. "Cutscene Sound Delay" in the menu adds to it or takes away.
+- Harry is in the car again after the crash. The way 0.1.3 made a cutscene wait for its sound removed him.
+
+## 0.1.3
+
+- Lips and voices in cutscenes: the sound's own delay no longer grows while you play, and a cutscene's picture now waits
+  for its sound. A setting in the menu changes the amount.
+- With a dial in the hand (both mouse buttons, or the middle one), moving the mouse sideways turns it. On a controller
+  the right stick does. The mouse wheel turns whatever is held; Z and X work as before.
+- Mementos turn and tip with the mouse or the right stick.
+- While the phone is out, the arrow keys and the controller's D-pad move through its menus. The game's hint shows them.
+
+## 0.1.2
+
+- Shadows are smooth. The game stores a shadow's depth in 256 steps, which drew dashed bands on nearby surfaces and
+  dropped the shadows of low things far from the light; they are now drawn and compared in 65,536 steps.
+- Above the original resolution, strips of light and shadow no longer appear on the ground and change with the picture:
+  the edge of the shadow map kept a line of the previous picture.
+- Snow no longer thins out for two seconds after a cut. The flakes of the new place were tested against the roofs of
+  the old one.
+- Saving a picture's data with F12 stops the game's time meanwhile. Before, a cutscene raced to catch up with its sound
+  and things could vanish from it, such as the car after the crash.
+
+## 0.1.1
+
+- The pointer reaches the whole screen at every frame rate. Above 100 pictures a second it moved only an eighth of the
+  way: the game's own list of recent pointer samples lost one entry whenever a single new sample came in.
+- Above 60 pictures a second the game no longer takes a slow moment for a hung graphics unit: it waits a full second
+  again, as on the console.
+- The game has an icon. Set-up makes it on your PC from the title logo on your disc; the menu window uses it too.
+
+## 0.1.0
+
+First version. Vulkan renderer up to 4K, 60 to 240 pictures a second, menu, keyboard and mouse, Xbox and PlayStation
+controllers with matching button pictures, help on F1, RecompLauncher support.

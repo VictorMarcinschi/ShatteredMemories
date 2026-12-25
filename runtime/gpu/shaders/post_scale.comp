@@ -1,0 +1,49 @@
+#version 460
+// Presenter filter, pass 1 (runtime/gpu/post.cpp, SHSM_PRESENT_FILTER=1 or SHSM_SHARPEN=N): the picture at the
+// internal resolution scaled to the window's picture size with a Lanczos-2 kernel, widened by the scale when
+// shrinking (2880 -> 2160 lines at 6x: 1.33 source lines per output line), and clamped to the 2x2 nearest
+// source texels so the kernel's negative lobes give no ringing halos.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, rgba8) uniform readonly image2D src;
+layout(binding = 1, rgba8) uniform writeonly image2D dst;
+layout(push_constant) uniform P {
+  ivec4 rect;  // source x0, y0, w, h
+  ivec2 dsz;   // output size
+  float sharp;
+  float pad;
+} pc;
+
+float lanczos2(float x) {
+  x = abs(x);
+  if (x >= 2.0) return 0.0;
+  if (x < 1e-5) return 1.0;
+  const float px = 3.14159265 * x;
+  return 2.0 * sin(px) * sin(px * 0.5) / (px * px);
+}
+
+vec3 fetch(ivec2 p) { return imageLoad(src, clamp(p, ivec2(0), pc.rect.zw - 1) + pc.rect.xy).rgb; }
+
+void main() {
+  const ivec2 o = ivec2(gl_GlobalInvocationID.xy);
+  if (any(greaterThanEqual(o, pc.dsz))) return;
+  const vec2 s = vec2(pc.rect.zw) / vec2(pc.dsz);  // source texels per output pixel
+  const vec2 f = max(s, vec2(1.0));                // kernel stretch
+  const vec2 c = (vec2(o) + 0.5) * s - 0.5;        // output pixel centre in source texels
+  const ivec2 lo = ivec2(floor(c - 2.0 * f)), hi = ivec2(ceil(c + 2.0 * f));
+  vec3 sum = vec3(0.0);
+  float wsum = 0.0;
+  for (int y = lo.y; y <= hi.y; ++y) {
+    const float wy = lanczos2((float(y) - c.y) / f.y);
+    if (wy == 0.0) continue;
+    for (int x = lo.x; x <= hi.x; ++x) {
+      const float w = wy * lanczos2((float(x) - c.x) / f.x);
+      if (w == 0.0) continue;
+      sum += w * fetch(ivec2(x, y));
+      wsum += w;
+    }
+  }
+  const ivec2 b = ivec2(floor(c));
+  const vec3 t0 = fetch(b), t1 = fetch(b + ivec2(1, 0)), t2 = fetch(b + ivec2(0, 1)), t3 = fetch(b + ivec2(1, 1));
+  const vec3 mn = min(min(t0, t1), min(t2, t3)), mx = max(max(t0, t1), max(t2, t3));
+  imageStore(dst, o, vec4(clamp(sum / max(wsum, 1e-6), mn, mx), 1.0));
+}

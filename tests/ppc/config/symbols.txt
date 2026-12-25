@@ -1,0 +1,44 @@
+# Symbols for the instruction semantics tests (tools/run_ppc_tests.ps1) only. The test programs
+# never use them; every name the runtime declares (runtime/os/title_symbols.h) must exist so
+# ppc_semantics links. Title-independent: no game addresses here.
+r2                            0x00000000
+r13                           0x00000000
+stack_top                     0x00000000
+OSSaveContext                 0x00000000
+OSLoadContext                 0x00000000
+OSSetCurrentContext           0x00000000
+OSClearContext                0x00000000
+OSInitContext                 0x00000000
+SelectThread                  0x00000000
+OSExitThread                  0x00000000
+__OSThreadInit                0x00000000
+OSInitThreadQueue             0x00000000
+OSCreateThread                0x00000000
+OSResumeThread                0x00000000
+OSSuspendThread               0x00000000
+OSSleepThread                 0x00000000
+OSWakeupThread                0x00000000
+OSJoinThread                  0x00000000
+OSYieldThread                 0x00000000
+RunQueue                      0x00000000
+RunQueueBits                  0x00000000
+RunQueueHint                  0x00000000
+Reschedule                    0x00000000
+SwitchThreadCallback          0x00000000
+IdleContext                   0x00000000
+DefaultThread                 0x00000000
+DBInit                        0x00000000
+OSExceptionInit               0x00000000
+__OSDispatchInterrupt         0x00000000
+__OSInterruptInit             0x00000000
+__OSSetInterruptHandler       0x00000000
+__OSUnmaskInterrupts          0x00000000
+DecrementerExceptionCallback  0x00000000
+__OSInitAlarm                 0x00000000
+OSCreateAlarm                 0x00000000
+OSSetAlarm                    0x00000000
+__AIClockInit                 0x00000000
+WPADChannelBlocks             0x00000000
+WPADDecryptExtension          0x00000000
+WPADExtAddTable               0x00000000
+WPADExtXorTable               0x00000000

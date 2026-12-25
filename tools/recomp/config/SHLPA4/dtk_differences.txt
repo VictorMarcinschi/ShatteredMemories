@@ -1,0 +1,34 @@
+# Function-start differences against dtk, each one explained. Addresses only.
+ours 0x801A78B0 _savefpr_23: compiler register save / restore entry, called directly
+ours 0x801A78B4 _savefpr_24: compiler register save / restore entry, called directly
+ours 0x801A78C4 _savefpr_28: compiler register save / restore entry, called directly
+ours 0x801A78FC _restfpr_23: compiler register save / restore entry, called directly
+ours 0x801A7900 _restfpr_24: compiler register save / restore entry, called directly
+ours 0x801A7910 _restfpr_28: compiler register save / restore entry, called directly
+ours 0x801A7928 _savegpr_15: compiler register save / restore entry, called directly
+ours 0x801A792C _savegpr_16: compiler register save / restore entry, called directly
+ours 0x801A7930 _savegpr_17: compiler register save / restore entry, called directly
+ours 0x801A7934 _savegpr_18: compiler register save / restore entry, called directly
+ours 0x801A7938 _savegpr_19: compiler register save / restore entry, called directly
+ours 0x801A793C _savegpr_20: compiler register save / restore entry, called directly
+ours 0x801A7940 _savegpr_21: compiler register save / restore entry, called directly
+ours 0x801A7944 _savegpr_22: compiler register save / restore entry, called directly
+ours 0x801A7948 _savegpr_23: compiler register save / restore entry, called directly
+ours 0x801A794C _savegpr_24: compiler register save / restore entry, called directly
+ours 0x801A7950 _savegpr_25: compiler register save / restore entry, called directly
+ours 0x801A7954 _savegpr_26: compiler register save / restore entry, called directly
+ours 0x801A7958 _savegpr_27: compiler register save / restore entry, called directly
+ours 0x801A7974 _restgpr_15: compiler register save / restore entry, called directly
+ours 0x801A7978 _restgpr_16: compiler register save / restore entry, called directly
+ours 0x801A797C _restgpr_17: compiler register save / restore entry, called directly
+ours 0x801A7980 _restgpr_18: compiler register save / restore entry, called directly
+ours 0x801A7984 _restgpr_19: compiler register save / restore entry, called directly
+ours 0x801A7988 _restgpr_20: compiler register save / restore entry, called directly
+ours 0x801A798C _restgpr_21: compiler register save / restore entry, called directly
+ours 0x801A7990 _restgpr_22: compiler register save / restore entry, called directly
+ours 0x801A7994 _restgpr_23: compiler register save / restore entry, called directly
+ours 0x801A7998 _restgpr_24: compiler register save / restore entry, called directly
+ours 0x801A799C _restgpr_25: compiler register save / restore entry, called directly
+ours 0x801A79A0 _restgpr_26: compiler register save / restore entry, called directly
+ours 0x801A79A4 _restgpr_27: compiler register save / restore entry, called directly
+ours 0x80216168 dead epilogue after the bctr that starts another image (unreachable)

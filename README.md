@@ -1,0 +1,39 @@
+# Silent Hill: Shattered Memories, native for Windows
+
+A static recompilation of the Wii game (PAL, SHLPA4) into a Windows program. The game's own code is translated to
+C++ and compiled; a new runtime draws it with Vulkan and takes keyboard, mouse and controllers.
+
+- Resolution up to 4K, 60 to 240 frames per second at the right game speed
+- Keyboard and mouse, Xbox and PlayStation controllers, with matching pictures in the game's hints
+- F1 shows the current controls; everything can be rebound
+- A menu for settings and controls, or RecompLauncher's
+
+**No game files are included.** You need your own disc.
+
+## How to play
+
+1. Install Visual Studio 2022 or newer (the free Build Tools are enough) with "Desktop development with C++",
+   "C++ Clang tools for Windows" and "C++ CMake tools for Windows", and the [Vulkan SDK](https://vulkan.lunarg.com).
+2. In Dolphin, open the properties of your disc image, go to Filesystem, right-click Data Partition and choose
+   Extract Entire Partition.
+3. Start `ShatteredMemories.exe`, choose Set Up and select that folder. The game is compiled once on your PC.
+4. Play.
+
+You need Windows 10 or 11 (64-bit), a processor with AVX2, a graphics card with Vulkan 1.3 and about 8 GB of space.
+
+Settings, saves and logs are in `userdata\` beside the program ([docs/LAUNCHER.md](docs/LAUNCHER.md)).
+
+## State
+
+This is an early version: the opening, the menus and the first streets run; the whole game has not been played
+through yet. See [docs/STATUS.md](docs/STATUS.md).
+
+## Documents
+
+[Controls](docs/CONTROLS.md) · [The menu](docs/LAUNCHER.md) · [Status](docs/STATUS.md) ·
+[How it works](docs/DISCOVERY.md) · [Releases and the set-up](docs/PACKAGING.md)
+
+## Licence
+
+MIT for this project's code ([LICENSE](LICENSE)). The game, its name and its content belong to their owners; this
+project is not affiliated with them. Tools used: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
