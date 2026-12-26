@@ -204,6 +204,7 @@ struct App {
   Launch running{};
   bool game_running = false;
   Setup setup;
+  std::string pack;  // the HD texture pack chosen on the Set Up page
 
   // ---- values ----
   std::string value(const st::Setting& s) const {
@@ -219,6 +220,14 @@ struct App {
   void change(int i, int dir) {
     const st::Setting& s = st::table()[size_t(i)];
     std::string v = value(s);
+    if (!std::strcmp(s.key, "hd_textures") && ready() && !no_save && GetFileAttributesW(wide(paths.root + "\\gamedata\\hd_textures.bin").c_str()) == INVALID_FILE_ATTRIBUTES) {
+      if (!pick_archive(hwnd, "Your HD texture pack for Silent Hill: Shattered Memories", &pack)) return;
+      values[s.section].erase(s.key);  // on
+      save();
+      go(Page::Setup);
+      setup.start(paths, "", pack, {});
+      return;
+    }
     if (s.choices.empty()) {
       float f = std::clamp(std::strtof(v.c_str(), nullptr) + float(dir) * s.step, s.min, s.max);
       char b[32];
@@ -297,7 +306,7 @@ struct App {
       case Page::Home: return int(home_items().size());
       case Page::Settings: return int(st::table().size());
       case Page::Controls: return in::kActions;
-      case Page::Setup: return setup.state == Setup::kIdle || setup.state == Setup::kFailed ? 3 : 1;
+      case Page::Setup: return setup.state == Setup::kIdle || setup.state == Setup::kFailed ? 4 : 1;
       default: return 1;
     }
   }
@@ -329,6 +338,7 @@ struct App {
       case Page::Setup:
         if (setup.state == Setup::kRunning) break;
         if (setup.state == Setup::kDone) go(Page::Home);
+        else if (sel == 3) pick_archive(hwnd, "Your HD texture pack (optional)", &pack);
         else if (sel == 2) for (const wchar_t* url : kLicences) ShellExecuteW(hwnd, L"open", url, nullptr, nullptr, SW_SHOWNORMAL);
         else choose_disc(sel == 1);
         break;
@@ -369,7 +379,7 @@ struct App {
     std::string disc;
     if (folder ? pick_folder(hwnd, "The extracted DATA partition of your disc (the folder with sys and files)", &disc)
                : pick_disc_image(hwnd, "Your disc image of Silent Hill: Shattered Memories (Wii, PAL)", &disc)) {
-      setup.start(paths, disc, {true, true, true});  // the page says so
+      setup.start(paths, disc, pack, {true, true, true});  // the page says so
       sel = 0;
     }
   }
@@ -423,14 +433,14 @@ struct App {
   void draw_settings(Canvas& c, float a) {
     header(c, "Settings", a);
     const auto& t = st::table();
-    float y = 236;
+    float y = 226;
     std::string section;
     for (int i = 0; i < int(t.size()); ++i) {
       const st::Setting& s = t[size_t(i)];
       if (section != s.section) {
         section = s.section;
         c.text(0, section == "video" ? "DISPLAY" : section == "sound" ? "SOUND" : "CONTROLS", 160, y + 6, 20, with_alpha(kFaint, a), 0, 4);
-        y += 44;
+        y += 40;
       }
       const bool f = i == sel;
       if (f) {
@@ -463,7 +473,7 @@ struct App {
       hits.push_back({130, y - 30, 600, 44, kIdSetting + i});
       hits.push_back({730, y - 30, 200, 44, kIdLess + i});
       hits.push_back({930, y - 30, 290, 44, kIdMore + i});
-      y += 49;
+      y += 46;
     }
     hints(c, {{"Left / Right", "D-pad", "D-pad", "Change"}, {"R", "Y", "Triangle", "Defaults"}, {"Esc", "B", "Circle", "Back"}});
   }
@@ -517,14 +527,16 @@ struct App {
       para("The game is compiled on this PC. The set-up downloads what is missing into the game's folder: Microsoft's compiler and SDK "
            "(130 MB) and Dolphin's disc tool (20 MB). Nothing is installed in Windows. Choosing your disc accepts Microsoft's licences.", kText);
       if (setup.state == Setup::kFailed) para(setup.text, kRed);
-      const char* const buttons[] = {"Choose disc image", "Choose folder", "Read the licences"};
-      for (int i = 0; i < 3; ++i) {
+      const char* const buttons[] = {"Choose disc image", "Choose folder", "Read the licences", "HD texture pack..."};
+      for (int i = 0; i < 4; ++i) {
         const float x = 150 + float(i) * 390;
         const uint32_t col_ = with_alpha(i == sel ? kLight : kDim, a);
         c.panel(x, y, 370, 66, col_, 6, 2, 0, i == sel ? 0.10f : 0.0f);
         c.text(1, buttons[i], x + 185, y + 44, 32, col_, 1);
         hits.push_back({x, y, 370, 66, kIdHome + i});
       }
+      y += 110;
+      para(pack.empty() ? "Optional: your own HD texture pack for the Wii version, made for Dolphin (.rar, .zip, .7z). Choose it first." : "HD textures: " + pack, kDim);
     } else {
       para(setup.state == Setup::kDone ? "Everything is ready." : setup.text, kText);
       c.panel(160, y, 1150, 14, with_alpha(kFaint, a), 4, 1.5f);
@@ -771,7 +783,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   using namespace fe;
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   App app;
-  std::string preview, game, extra, user;
+  std::string preview, game, textures, extra, user;
   uint32_t pw = 1920, ph = 1080;
   bool prepare = false, play = false;
   Accepted accepted;
@@ -786,6 +798,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     else if (a == "--accept-sdk-license") accepted.sdk = true;
     else if (a == "--fetch-dolphin-tool") accepted.dolphin = true;
     else if (a.rfind("--game=", 0) == 0) game = a.substr(7);
+    else if (a.rfind("--textures=", 0) == 0) textures = a.substr(11);
     else if (a == "--user") user = next();
     else if (a == "--preview") preview = next();
     else if (a == "--size") std::sscanf(next().c_str(), "%ux%u", &pw, &ph);
@@ -793,7 +806,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   }
   LocalFree(argv);
   app.paths = find_paths(user);
-  if (prepare) return run_prepare(app.paths, game, accepted);
+  if (prepare) return run_prepare(app.paths, game, textures, accepted);
   wchar_t rl[8] = {};
   if (GetEnvironmentVariableW(L"RECOMPLAUNCHER", rl, 8) && preview.empty()) play = true;  // it has its own menus
   if (play) {

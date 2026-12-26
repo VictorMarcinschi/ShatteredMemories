@@ -36,6 +36,26 @@
           "crc32": "28b32771"
         }
       ]
+    },
+    {
+      "id": "textures",
+      "label": "HD texture pack for the Wii version, made for Dolphin",
+      "help": "Your own copy of the pack, as the .rar or the unpacked folder. It is converted for this PC; the set-up needs 25 GB free for it, about 8 GB stay in use.",
+      "role": "other",
+      "optional": true,
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "rar",
+            "zip",
+            "7z"
+          ]
+        },
+        {
+          "type": "folder"
+        }
+      ]
     }
   ],
   "start": {
@@ -54,7 +74,8 @@
     ],
     "args": [
       "--prepare",
-      "--game={input:game}"
+      "--game={input:game}",
+      "--textures={input:textures}"
     ],
     "label": "Building the game from your disc",
     "options": [
@@ -299,6 +320,29 @@
       ],
       "defaults": {
         "video/aniso": "0"
+      }
+    },
+    {
+      "id": "hd_textures",
+      "label": "HD Textures",
+      "help": "Draws the textures of your own HD texture pack. Without one it changes nothing.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "video/hd_textures": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "video/hd_textures": "0"
+          }
+        }
+      ],
+      "defaults": {
+        "video/hd_textures": "1"
       }
     },
     {

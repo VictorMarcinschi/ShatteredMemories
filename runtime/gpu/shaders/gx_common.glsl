@@ -15,13 +15,17 @@ layout(push_constant, scalar) uniform Push {
   uint flags;        // vertex components present (renderer.cpp kHas*)
   uint efb_w, efb_h;
   uint tex[8];       // per texture map: descriptor index (bits 0-15, 0xFFFF: none), image scale
-                     // against the guest size (bits 16+, 0 = 1: EFB copies at the internal resolution)
+                     // against the guest size (bits 16-23 across, 24-31 down; 0 = as across, 1: EFB copies at the internal
+                     // resolution, button pictures, HD textures)
   uint rt_light;     // ray-traced shadows: 1 + index of the draw's local light in the frame's list, 0 none
   uint rt_mat;       // ray-traced reflections: the draw's material (gpu/materials.h pack: reflectance | roughness << 8 | (class | 8 from the table) << 16 | position matrix slot << 24)
 } pc;
 
 uint TEXI(uint m) { return pc.tex[m] & 0xFFFFu; }
-int TEXS(uint m) { return max(1, int(pc.tex[m] >> 16)); }
+ivec2 TEXS(uint m) {
+  int x = max(1, int((pc.tex[m] >> 16) & 0xFFu)), y = int(pc.tex[m] >> 24);
+  return ivec2(x, y == 0 ? x : y);
+}
 
 const uint kHasNormal = 1u, kHasNbt = 2u, kHasCol0 = 4u, kHasCol1 = 8u, kHasTex0 = 16u;  // tex: 8 bits
 // Destination alpha (BP 0x42 bit 8, renderer.cpp SHSM_DST_ALPHA=1): the EFB alpha is BP 0x42 bits 0-7.

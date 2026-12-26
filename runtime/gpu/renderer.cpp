@@ -36,6 +36,7 @@
 #include "core/log.h"
 #include "core/png.h"
 #include "gpu/gpu_thread.h"
+#include "gpu/hd_textures.h"
 #include "gpu/prompts.h"
 #include "gpu/texture_decode.h"
 #include "gpu/texture_pool.h"
@@ -121,6 +122,7 @@ struct Texture {
   mat::Stats st;
   std::vector<uint32_t> px0;
   std::unordered_map<uint64_t, uint32_t> desc;  // sampler key -> descriptor index
+  int hd = -1;      // its replacement in the player's texture pack (gpu/hd_textures.h): entry number, from the content
   int prompt = -1;  // a Wii button picture (gpu/prompts.h, SHSM_PROMPTS=1): its kind, from the content hash
 };
 
@@ -459,6 +461,11 @@ struct Vk {
   bool prompts_on = false;
   int prompt_dev = -1, prompt_side = 0;
   std::unordered_map<int, Texture> prompt_tex;
+  // The player's HD texture pack (SHSM_HD_TEXTURES=1, gpu/hd_textures.h): its images by entry number. One without an
+  // image yet is being read; the game's own texture is drawn until then.
+  bool hd_on = false;
+  std::unordered_map<int, Texture> hd_tex;
+  uint64_t hd_bytes = 0, n_hd_loaded = 0, n_hd_dropped = 0;
   // Slots of the bindless texture table (alloc_desc / free_desc) and the eviction of idle textures.
   uint32_t next_desc = 0;            // slots handed out at least once
   std::vector<uint32_t> free_descs;  // given back by evicted textures
@@ -824,6 +831,27 @@ uint32_t alloc_desc() {
   log_once(0x7E200000ull, LogLevel::Error, "renderer: out of texture descriptors (%u)", v.desc_limit);
   return 0xFFFF;
 }
+// The same for the player's HD textures, which have a budget of their own (SHSM_HD_MB).
+void evict_hd() {
+  if (v.hd_bytes <= hdtex::budget()) return;
+  std::vector<std::pair<uint64_t, int>> old;
+  for (const auto& [i, t] : v.hd_tex)
+    if (t.im.img && t.used + 60 <= v.xfb_copies) old.push_back({t.used, i});
+  std::sort(old.begin(), old.end());
+  size_t n = 0;
+  for (; n < old.size() && n < 16 && v.hd_bytes > hdtex::budget(); ++n) {
+    Texture& t = v.hd_tex[old[n].second];
+    for (const auto& d : t.desc) v.free_descs.push_back(d.second);
+    v.hd_bytes -= t.bytes;
+    destroy_image(t.im);
+    v.hd_tex.erase(old[n].second);
+  }
+  v.n_hd_dropped += n;
+  if (n) {
+    ++v.tex_epoch;
+    if (v.rt_on) rt::textures_dropped();
+  }
+}
 uint32_t descs_used() { return v.next_desc - uint32_t(v.free_descs.size()); }
 
 // Once per frame, at the XFB copy: drops the textures that have been idle longest while the table or
@@ -979,6 +1007,102 @@ uint32_t prompt_desc(int kind, int dev, uint32_t mode0, uint32_t mode1) {
   const uint32_t idx = alloc_desc();
   if (idx == 0xFFFF) return 0xFFFF;
   VkDescriptorImageInfo ii{sampler(m0, m1, false), t.im.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkWriteDescriptorSet w2{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  w2.dstSet = v.set;
+  w2.dstBinding = 2;
+  w2.dstArrayElement = idx;
+  w2.descriptorCount = 1;
+  w2.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  w2.pImageInfo = &ii;
+  vkUpdateDescriptorSets(v.dev, 1, &w2, 0, nullptr);
+  t.desc[skey] = idx;
+  return idx | scale_bits;
+}
+
+// Makes the image of an HD texture from its file data (all levels, BC1 or BC3).
+void upload_hd(int entry, const std::vector<uint8_t>& data) {
+  const hd::Entry& e = hdtex::entry(entry);
+  Texture& t = v.hd_tex[entry];
+  const bool in_render = v.rendering;
+  end_rendering();
+  begin_cmd();
+  VkDeviceSize off = ring(v.upload, data.size(), 16);
+  begin_cmd();  // ring() may have flushed
+  std::memcpy(v.upload.map + off, data.data(), data.size());
+  t.w = e.hd_w, t.h = e.hd_h, t.levels = e.levels, t.bytes = e.bytes;
+  t.im = make_image(t.w, t.h, t.levels, e.bc == 1 ? VK_FORMAT_BC1_RGB_UNORM_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                    VK_IMAGE_ASPECT_COLOR_BIT);
+  std::vector<VkBufferImageCopy> regions;
+  for (uint32_t l = 0; l < t.levels; ++l) {
+    const uint32_t lw = std::max(1u, t.w >> l), lh = std::max(1u, t.h >> l);
+    VkBufferImageCopy r{};
+    r.bufferOffset = off;
+    r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1};
+    r.imageExtent = {lw, lh, 1};
+    regions.push_back(r);
+    off += hd::level_bytes(lw, lh, e.bc);
+  }
+  barrier(t.im.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+          VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, t.levels);
+  vkCmdCopyBufferToImage(v.cmd, v.upload.buf, t.im.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, uint32_t(regions.size()), regions.data());
+  barrier(t.im.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+          VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+          VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, t.levels);
+  v.hd_bytes += t.bytes;
+  ++v.n_hd_loaded;
+  ++v.stats.texture_uploads;
+  if (in_render) begin_rendering();
+}
+
+// Once per frame: what the worker has read becomes images, a few megabytes at a time so that it costs no hitch.
+void hd_frame() {
+  if (!v.hd_on) return;
+  std::vector<uint8_t> d;
+  int i;
+  for (uint64_t n = 0; n < 8ull << 20 && hdtex::take(&i, &d); n += d.size()) {
+    if (d.empty()) log_once(0x7EB00000ull | uint64_t(i), LogLevel::Warn, "hd textures: entry %d could not be read, the original stays", i);
+    else upload_hd(i, d);
+  }
+  evict_hd();
+}
+
+// The descriptor of an HD texture for the sampler state the game set, with its size against the original in bits 16-23
+// (across) and 24-31 (down) for the shader; 0xFFFF while it is not there yet.
+uint32_t hd_desc(int entry, uint32_t mode0, uint32_t mode1, bool fx) {
+  auto [it, fresh] = v.hd_tex.try_emplace(entry);
+  Texture& t = it->second;
+  t.used = v.xfb_copies;
+  if (fresh) {
+    if (!hdtex::sync()) {
+      hdtex::request(entry);
+      return 0xFFFF;
+    }
+    std::vector<uint8_t> d;
+    if (hdtex::read(entry, &d)) upload_hd(entry, d);
+    const hd::Entry& n = hdtex::entry(entry);  // to find a picture that looks wrong
+    log_write(LogLevel::Info, "hd textures: %016llx %u %u %u drawn at %ux%u", (unsigned long long)n.key, n.fmt, n.w, n.h, n.hd_w, n.hd_h);
+  }
+  if (!t.im.img) return 0xFFFF;
+  const hd::Entry& e = hdtex::entry(entry);
+  const uint32_t sx = e.hd_w / e.w, sy = e.hd_h / e.h;
+  // As many levels more as it is larger, so the smallest one the game reaches is the size it was. A texture the game
+  // gave no levels gets those between the two sizes, or it would shimmer where it is drawn small.
+  uint32_t extra = 0;
+  while ((1u << extra) < std::max(sx, sy)) ++extra;
+  const uint32_t minf = (mode0 >> 5) & 7;
+  if (minf & 3) {
+    const uint32_t max_lod = std::min(255u, ((mode1 >> 8) & 0xFF) + extra * 16);
+    mode1 = (mode1 & ~0xFF00u) | max_lod << 8;
+  } else if (minf == 4) {
+    mode0 = (mode0 & ~(7u << 5)) | 6u << 5;
+    mode1 = extra * 16 << 8;
+  }
+  const uint64_t skey = uint64_t(mode0 & 0xFFFFFF) | uint64_t(mode1 & 0xFFFFFF) << 24 | uint64_t(fx) << 48;
+  const uint32_t scale_bits = sx << 16 | sy << 24;
+  if (auto d = t.desc.find(skey); d != t.desc.end()) return d->second | scale_bits;
+  const uint32_t idx = alloc_desc();
+  if (idx == 0xFFFF) return 0xFFFF;
+  VkDescriptorImageInfo ii{sampler(mode0, mode1, true, fx), t.im.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   VkWriteDescriptorSet w2{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
   w2.dstSet = v.set;
   w2.dstBinding = 2;
@@ -1178,6 +1302,9 @@ uint32_t texture_for_map(uint32_t m) {
           log_once(0x7E900000ull | uint64_t(t.prompt), LogLevel::Info, "prompts: Wii picture %s at 0x%08X (%ux%u, format %u) replaced",
                    prompts::kind_name(t.prompt), addr, w, h, fmt);
       }
+      t.hd = -1;
+      if (v.hd_on && hdtex::may_match(fmt, w, h))
+        t.hd = hdtex::find(hd::texture_key(src, level_bytes(fmt, w, h), fmt, tlut), fmt, w, h);
       upload_texture(t, fmt, src, tlut, tlut_fmt);
       v.tex_upload_s += double(__rdtsc() - q1);
       v.tex_upload_bytes += bytes;
@@ -1193,6 +1320,8 @@ uint32_t texture_for_map(uint32_t m) {
     if (idx != 0xFFFF) return remember(&t, addr, bytes, idx);
   }
   const bool fx_s = fx && levels > 1;  // only mipmapped lookups have a footprint to filter
+  if (v.hd_on && t.hd >= 0)
+    if (const uint32_t idx = hd_desc(t.hd, mode0, mode1, fx_s); idx != 0xFFFF) return remember(&t, addr, bytes, idx);
   uint64_t skey = uint64_t(mode0 & 0xFFFFFF) | uint64_t(mode1 & 0xFFFFFF) << 24 | uint64_t(fx_s) << 48;
   auto d = t.desc.find(skey);
   if (d != t.desc.end()) return remember(&t, addr, bytes, d->second);
@@ -2055,10 +2184,11 @@ void on_draw(const gx::Draw& d) {
     rt::Material mat;
     mat.vertex_flags = pc.flags;
     const uint32_t ord = g.bp[0x28];
-    if ((ord & 0x40) && pc.tex[ord & 7] < 0xFFFF) {  // bits 16+ set: an EFB copy at the internal resolution
+    // bits 16+ set without a texture from memory: an EFB copy at the internal resolution
+    if ((ord & 0x40) && (pc.tex[ord & 7] < 0xFFFF || (v.map_tex[ord & 7] && (pc.tex[ord & 7] & 0xFFFF) != 0xFFFF))) {
       const uint32_t m = ord & 7, img0 = g.bp[tex_reg(m, 0x88)], addr = (g.bp[tex_reg(m, 0x94)] & 0xFFFFFF) << 5;
       if (!v.copytex.count(copy_key(addr, (img0 & 0x3FF) + 1, ((img0 >> 10) & 0x3FF) + 1))) {
-        mat.tex = pc.tex[m];
+        mat.tex = pc.tex[m] & 0xFFFF;
         mat.texgen = int32_t((ord >> 3) & 7);
       }
     }
@@ -3414,6 +3544,7 @@ void on_efb_copy(uint32_t c) {
     resolve_all(kWaitXfb);
   }
   evict_textures();
+  hd_frame();
   log_once(0x7E900000ull | (dest >> 8), LogLevel::Info, "renderer: XFB copy %ux%u at (%u,%u) to 0x%08X", w, h, sx, sy, dest);
   if (slot >= 0) presenter_slot_publish(slot, w * S, h * S, dest);
   if (hires_shot) {
@@ -3485,6 +3616,9 @@ void on_efb_copy(uint32_t c) {
     }
     k += std::snprintf(buf + k, sizeof buf - k, " | texture slots %u of %u (%zu textures, %.0f MB, %llu dropped)", descs_used(),
                        v.desc_limit, v.textures.size(), double(v.tex_bytes) / 1048576.0, (unsigned long long)v.n_evicted);
+    if (v.hd_on)
+      k += std::snprintf(buf + k, sizeof buf - k, " | HD textures %llu loaded, %.0f MB held, %llu dropped", (unsigned long long)v.n_hd_loaded,
+                         double(v.hd_bytes) / 1048576.0, (unsigned long long)v.n_hd_dropped);
     if (v.n_depth_gpu) {
       k += std::snprintf(buf + k, sizeof buf - k, " | depth copies on the GPU %llu", (unsigned long long)v.n_depth_gpu);
       v.n_depth_gpu = 0;
@@ -3768,6 +3902,13 @@ bool renderer_init(std::string* err) {
     f2.features.dualSrcBlend = have.dualSrcBlend;
     log_write(LogLevel::Info, "renderer: destination alpha on (SHSM_DST_ALPHA=1; dual-source blending %s)",
               v.dual_ok ? "available" : "missing: blends that read the source alpha keep the TEV alpha");
+  }
+  if (hdtex::init()) {  // SHSM_HD_TEXTURES: the pack is BC1 and BC3
+    VkPhysicalDeviceFeatures have{};
+    vkGetPhysicalDeviceFeatures(v.phys, &have);
+    v.hd_on = have.textureCompressionBC == VK_TRUE;
+    f2.features.textureCompressionBC = have.textureCompressionBC;
+    if (!v.hd_on) log_write(LogLevel::Warn, "hd textures: the GPU cannot read BC textures: off");
   }
   if (const char* e = std::getenv("SHSM_ANISO")) v.aniso = float(std::atoi(e));
   const char* soft_env = std::getenv("SHSM_SOFT_FX");

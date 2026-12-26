@@ -16,6 +16,7 @@
 #include "analysis.h"
 #include "codegen.h"
 #include "dol.h"
+#include "hdtex.h"
 #include "icon.h"
 #include "ppc.h"
 #include "rso.h"
@@ -288,8 +289,10 @@ int main(int argc, char** argv) {
   if (argc >= 4 && std::strcmp(argv[1], "functions") == 0)
     return cmd_functions(argv[2], argv[3], argc >= 5 ? argv[4] : nullptr);
   if (argc >= 4 && std::strcmp(argv[1], "icon") == 0) return shsm::cmd_icon(argv[2], argv[3]);
+  if (argc >= 4 && std::strcmp(argv[1], "textures") == 0) return shsm::cmd_textures(argv[2], argv[3]);
   std::puts(
       "usage:\n"
+      "  shsm_recomp textures <pack folder> <out file>\n"
       "  shsm_recomp icon <opening.bnr> <out.ico>\n"
       "  shsm_recomp disasm <main.dol> <out.txt>          (or: disasm <code.bin> <out.txt> <load addr>)\n"
       "  shsm_recomp functions <main.dol> <out.txt> [analysis.txt]\n"

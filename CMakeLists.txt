@@ -97,6 +97,7 @@ endforeach()
 add_custom_target(shsm_shaders DEPENDS ${SHSM_SHADER_HEADERS})
 set(SHSM_GPU_SOURCES runtime/gpu/renderer.cpp runtime/gpu/gpu_thread.cpp runtime/gpu/materials.cpp runtime/gpu/rt.cpp runtime/gpu/post.cpp runtime/gpu/swapchain.cpp runtime/gpu/vertex_loader.cpp runtime/gpu/texture_decode.cpp runtime/gpu/texture_pool.cpp)
 list(APPEND SHSM_GPU_SOURCES runtime/gpu/prompts.cpp)  # PC button prompts (gpu/prompts.h)
+list(APPEND SHSM_GPU_SOURCES runtime/gpu/hd_textures.cpp)  # the player's own HD texture pack (gpu/hd_textures.h)
 list(APPEND SHSM_GPU_SOURCES runtime/gpu/notice_vk.cpp)  # on-screen notices (core/notice.h)
 
 # --- Program icons -----------------------------------------------------------------------
@@ -120,6 +121,7 @@ add_executable(shsm_recomp
   tools/recomp/src/main.cpp
   tools/recomp/src/dol.cpp
   tools/recomp/src/icon.cpp
+  tools/recomp/src/hdtex.cpp
   tools/recomp/src/ppc_decode.cpp
   tools/recomp/src/ppc_disasm.cpp
   tools/recomp/src/analysis.cpp

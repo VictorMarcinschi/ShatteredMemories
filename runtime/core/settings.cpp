@@ -28,6 +28,8 @@ const std::vector<Setting>& table() {
       {"video", "aniso", "SHSM_ANISO", "Texture Filtering",
        "Keeps floors and walls sharp where you look along them. The Wii's own filtering is Original.", "0",
        {{"0", "Original", "0"}, {"4", "4x", "4"}, {"8", "8x", "8"}, {"16", "16x", "16"}}},
+      {"video", "hd_textures", "SHSM_HD_TEXTURES", "HD Textures",
+       "Draws the textures of your own HD texture pack. Without one it changes nothing.", "1", kOnOff},
       {"video", "sharpen", "SHSM_SHARPEN", "Sharper Scaling",
        "A sharper filter where the drawn picture and your screen differ in size. F4 switches it while you play.", "0",
        {{"0", "Off", "0"}, {"1", "On", "30"}}},

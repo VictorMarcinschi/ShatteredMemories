@@ -2,7 +2,7 @@
 Makes the playable game on this PC from the player's own disc (docs/PACKAGING.md). Run by ShatteredMemories.exe
 (its Set Up page, or --prepare for RecompLauncher), or by hand:
 
-  powershell -ExecutionPolicy Bypass -File tools\setup.ps1 -Game <folder or disc image>
+  powershell -ExecutionPolicy Bypass -File tools\setup.ps1 -Game <folder or disc image> [-Textures <HD texture pack>]
 
 -Game is a disc image of the PAL disc (SHLPA4; ISO, RVZ, WBFS, CISO, GCZ, WIA), or its extracted DATA partition. Dolphin's
 own DolphinTool.exe reads the image: the one on this PC, or with -FetchDolphinTool one downloaded from dolphin-emu.org
@@ -13,12 +13,15 @@ The game is compiled with the Visual Studio of this PC when it has all that is n
 Windows SDK are downloaded into buildtools\ (tools\toolchain.ps1), which takes the two switches: they say that the player has
 accepted Microsoft's licences, https://go.microsoft.com/fwlink/?LinkId=2327714 and https://aka.ms/WinSDKLicenseURL.
 
+-Textures is the player's own HD texture pack for the Wii version, made for Dolphin: the .rar (or .zip, .7z) or the folder it
+unpacks to. What fits this game goes to gamedata\hd_textures.bin (docs/HD_TEXTURES.md); it can be added later too.
+
 Steps: find or fetch the build tools, copy the game files to gamedata\extracted\DATA, build the recompiler, translate
 main.dol to C++ (generated\), compile the game (build\release\shsm_game.exe). Finished steps are not repeated.
 Output: "progress <0-1> <text>" lines, "wrong-input game <reason>" when the files are not the right game, the reason
 last when it stops. Exit codes: 0 done, 1 stopped, 2 a licence is not accepted.
 #>
-param([string]$Game = '', [int]$Jobs = 0, [switch]$AcceptMsvcLicense, [switch]$AcceptSdkLicense, [switch]$FetchDolphinTool)
+param([string]$Game = '', [string]$Textures = '', [int]$Jobs = 0, [switch]$AcceptMsvcLicense, [switch]$AcceptSdkLicense, [switch]$FetchDolphinTool)
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {}
 $Root = Split-Path -Parent $PSScriptRoot
@@ -38,7 +41,7 @@ function Progress([double]$f, [string]$text) {
     if ($l -ne $script:last) { $script:last = $l; [Console]::Out.WriteLine($l); [Console]::Out.Flush() }
 }
 function Stop-Setup([string]$why, [int]$code = 1) { [Console]::Out.WriteLine($why); [Console]::Out.Flush(); exit $code }
-function Wrong-Input([string]$why) { [Console]::Out.WriteLine("wrong-input game $why"); [Console]::Out.Flush(); exit 1 }
+function Wrong-Input([string]$why, [string]$id = 'game') { [Console]::Out.WriteLine("wrong-input $id $why"); [Console]::Out.Flush(); exit 1 }
 function Sha1([string]$p) { (Get-FileHash -LiteralPath $p -Algorithm SHA1).Hash.ToLowerInvariant() }
 
 # "<sha1> <size> <path>": hashes only
@@ -50,10 +53,58 @@ $want = foreach ($l in Get-Content -LiteralPath (Join-Path $Config 'extract_sha1
 $dol = $want | Where-Object { $_.path -eq 'sys/main.dol' } | Select-Object -First 1
 $total = [double](($want | Measure-Object size -Sum).Sum)
 
+# --- the player's HD texture pack ---
+$Tool = Join-Path $Root 'build\release\shsm_recomp.exe'
+$HdFile = Join-Path $Data 'hd_textures.bin'
+$HdStamp = Join-Path $Data 'hd_textures.stamp'  # which pack and tool the file was made from
+if ($Textures -and -not (Test-Path -LiteralPath $Textures)) { Wrong-Input "There is nothing at $Textures." 'textures' }
+# The pack's names are long: \\?\ lifts Windows' limit of 260 characters for a path.
+function Long-Path([string]$p) { if ($p.StartsWith('\\?\')) { $p } elseif ($p.StartsWith('\\')) { '\\?\UNC\' + $p.Substring(2) } else { '\\?\' + $p } }
+function Remove-Unpacked([string]$p) { if (Test-Path -LiteralPath $p) { [IO.Directory]::Delete((Long-Path $p), $true) } }
+function Import-Textures([double]$at) {
+    if (-not $Textures) { return }
+    $item = Get-Item -LiteralPath $Textures
+    $size = if ($item.PSIsContainer) { 0 } else { $item.Length }
+    $key = "$($item.FullName) $size $($item.LastWriteTimeUtc.Ticks) $(Sha1 $Tool)"
+    if ((Test-Path -LiteralPath $HdFile) -and (Test-Path -LiteralPath $HdStamp) -and (Get-Content -LiteralPath $HdStamp -TotalCount 1 -Encoding utf8) -eq $key) { return }
+    $free = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Data)).AvailableFreeSpace
+    $need = if ($item.PSIsContainer) { 10GB } else { 25GB }
+    if ($free -lt $need) { Stop-Setup ('The HD textures need {0:0} GB free while they are converted; {1:0} GB are free.' -f ($need / 1GB), ($free / 1GB)) }
+    $from = $item.FullName
+    $tmp = Join-Path $Data 'hd_tmp'  # ours: what a cancelled run left goes first
+    Remove-Unpacked $tmp
+    if (-not $item.PSIsContainer) {
+        Progress $at 'Unpacking the HD textures'
+        New-Item -ItemType Directory -Force $tmp | Out-Null
+        $ErrorActionPreference = 'Continue'
+        & "$env:SystemRoot\System32\tar.exe" -xf $from -C $tmp 2>&1 | Out-Null  # Windows' own; it reads rar, zip and 7z
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        if ($code) {
+            Remove-Unpacked $tmp
+            Wrong-Input 'Windows could not unpack this archive. Unpack it yourself and choose the folder, or leave the HD textures out.' 'textures'
+        }
+        $from = $tmp
+    }
+    Progress $at 'Converting the HD textures'
+    $new = "$HdFile.new"
+    $ErrorActionPreference = 'Continue'
+    $said = @(& $Tool textures (Long-Path $from) $new 2>&1 | ForEach-Object { "$_" })
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    Remove-Unpacked $tmp
+    if ($code -eq 3) { Wrong-Input "This is not an HD texture pack for Dolphin: $($said -join ' ')." 'textures' }
+    if ($code) { Stop-Setup "The HD textures could not be converted: $($said -join ' ')" }
+    Move-Item -LiteralPath $new -Destination $HdFile -Force
+    Set-Content -LiteralPath $HdStamp -Value $key -Encoding utf8
+    [Console]::Out.WriteLine($said -join ' ')
+}
+
 # --- already done? ---
 $haveFiles = (Test-Path -LiteralPath $Copied) -and (Test-Path -LiteralPath (Join-Path $Disc 'sys\main.dol'))
 if ($haveFiles -and (Test-Path -LiteralPath $Exe) -and (Test-Path -LiteralPath $Ready) -and
     (Get-Content -LiteralPath $Ready -TotalCount 1).Trim() -eq $Version) {
+    Import-Textures 0.5
     Progress 1 'Already built'
     exit 0
 }
@@ -209,6 +260,7 @@ if (-not (Test-Path -LiteralPath $genStamp) -or (Get-Content -LiteralPath $genSt
     if ($LASTEXITCODE) { Stop-Setup "Translating the game code stopped (code $LASTEXITCODE). The full log is $log" }
     Set-Content -LiteralPath $genStamp -Value $key -Encoding ascii
 }
+Import-Textures 0.28
 Build 'shsm_game' 0.30 0.99 'Compiling the game'
 if (-not (Test-Path -LiteralPath $Exe)) { Stop-Setup "The build ended without $Exe. The full log is $log" }
 Set-Content -LiteralPath $Ready -Value $Version -Encoding ascii

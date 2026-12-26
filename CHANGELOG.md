@@ -1,5 +1,11 @@
 # Changes
 
+## 0.1.12
+
+- HD textures: the set-up takes your own copy of an HD pack made for the Wii version in Dolphin (.rar, .zip, .7z or a
+  folder), and the game draws it. No pack is included. It can be added later in Settings, "HD Textures", which also
+  switches it off ([docs/HD_TEXTURES.md](docs/HD_TEXTURES.md)).
+
 ## 0.1.11
 
 - Setting up needs neither Visual Studio nor the Vulkan SDK any more. If this PC has no Visual Studio, the set-up downloads

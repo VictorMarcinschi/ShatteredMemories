@@ -93,16 +93,15 @@ std::string exit_reason(const Launch& l, DWORD code) {
   return (last.empty() ? std::string("exit code ") + c : last) + ". Details: " + l.log;
 }
 
-static bool pick(HWND owner, const char* title, bool folder, std::string* out) {
+static bool pick(HWND owner, const char* title, const COMDLG_FILTERSPEC* types, std::string* out) {
   bool ok = false;
   const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
   IFileOpenDialog* d = nullptr;
   if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) {
     DWORD o = 0;
     d->GetOptions(&o);
-    d->SetOptions(o | (folder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST) | FOS_FORCEFILESYSTEM);
-    const COMDLG_FILTERSPEC types[] = {{L"Wii disc images", L"*.iso;*.rvz;*.wbfs;*.ciso;*.gcz;*.wia"}, {L"All files", L"*.*"}};
-    if (!folder) d->SetFileTypes(2, types);
+    d->SetOptions(o | (types ? FOS_FILEMUSTEXIST : FOS_PICKFOLDERS) | FOS_FORCEFILESYSTEM);
+    if (types) d->SetFileTypes(2, types);
     d->SetTitle(wide(title).c_str());
     IShellItem* it = nullptr;
     if (SUCCEEDED(d->Show(owner)) && SUCCEEDED(d->GetResult(&it))) {
@@ -119,6 +118,13 @@ static bool pick(HWND owner, const char* title, bool folder, std::string* out) {
   if (SUCCEEDED(co)) CoUninitialize();
   return ok;
 }
-bool pick_folder(HWND owner, const char* title, std::string* out) { return pick(owner, title, true, out); }
-bool pick_disc_image(HWND owner, const char* title, std::string* out) { return pick(owner, title, false, out); }
+bool pick_folder(HWND owner, const char* title, std::string* out) { return pick(owner, title, nullptr, out); }
+bool pick_disc_image(HWND owner, const char* title, std::string* out) {
+  const COMDLG_FILTERSPEC types[2] = {{L"Wii disc images", L"*.iso;*.rvz;*.wbfs;*.ciso;*.gcz;*.wia"}, {L"All files", L"*.*"}};
+  return pick(owner, title, types, out);
+}
+bool pick_archive(HWND owner, const char* title, std::string* out) {
+  const COMDLG_FILTERSPEC types[2] = {{L"Archives", L"*.rar;*.zip;*.7z"}, {L"All files", L"*.*"}};
+  return pick(owner, title, types, out);
+}
 }  // namespace fe

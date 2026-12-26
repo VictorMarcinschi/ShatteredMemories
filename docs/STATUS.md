@@ -1,6 +1,6 @@
 # Status
 
-26 December 2026, version 0.1.11.
+26 December 2026, version 0.1.12.
 
 ## Checked
 
@@ -14,6 +14,8 @@
 - Obstacles come down with the button for their side (LB / RB, Q / E), in a school corridor.
 - The phone's camera shows its picture.
 - Ten idle minutes at the title: no lost remote, and the title's movie plays.
+- HD textures from a player's Dolphin pack: in the pawn shop and the frozen railway yard with the same frame times as
+  without them, and in 24 recorded frames, which are unchanged without a pack.
 - Set-up from a disc image and from an extracted folder, through the program and as RecompLauncher calls it.
 - Set-up from an ISO and an RVZ without Dolphin in reach; its disc tool downloaded from dolphin-emu.org, through RecompLauncher.
 - Set-up with the compiler downloaded from Microsoft, on a PC whose Visual Studio and Vulkan SDK were left unused: the game
@@ -27,4 +29,5 @@
 - The direction of dials.
 - Controllers in the hand (buttons, vibration), and the sound by ear.
 - The phone's sounds through the PC's speakers.
+- HD textures beyond those places, and over a long session.
 - Ray tracing.

@@ -11,6 +11,9 @@ A release is a zip: `ShatteredMemories.exe`, `recomplauncher.json`, the source, 
    `tools/recomp/src/icon.cpp`);
 5. compiles the translated code with the runtime, and that icon, to `build\release\shsm_game.exe`.
 
+A player's own HD texture pack is converted along the way ([HD_TEXTURES.md](HD_TEXTURES.md)). Neither the pack nor
+`gamedata\hd_textures.bin` ever goes into a release.
+
 `ShatteredMemories.exe` is in the release, so its file carries the project's own icon (`frontend/icon/own.ico`, drawn by
 `tools/release/own_icon.py`). Its window and taskbar button show the disc's icon as soon as that is there. The game gets
 the project's own icon too if the one from the disc cannot be made. `package.ps1` lets no other icon into a release.

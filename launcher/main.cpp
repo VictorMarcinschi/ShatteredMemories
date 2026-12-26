@@ -171,6 +171,15 @@ int main(int argc, char** argv) {
   const char* merr = nullptr;
   if (!shsm::memory_init(&merr)) shsm::fatal("guest memory: %s", merr);
   std::string dol = find_dol(opt.gamedata), err;
+  if (!std::getenv("SHSM_HD_FILE")) {  // the player's texture pack: gamedata\hd_textures.bin, above the disc's files
+    std::error_code ec;
+    std::filesystem::path p = std::filesystem::absolute(opt.gamedata, ec);
+    for (int up = 0; up < 3 && !ec; ++up, p = p.parent_path())
+      if (std::filesystem::exists(p / "hd_textures.bin", ec)) {
+        _putenv_s("SHSM_HD_FILE", (p / "hd_textures.bin").string().c_str());
+        break;
+      }
+  }
   if (dol.empty()) shsm::fatal("sys/main.dol not found under %s (README: extraction)", opt.gamedata.c_str());
   uint32_t entry = shsm::load_dol(dol, &err);
   if (!entry) shsm::fatal("loading %s: %s", dol.c_str(), err.c_str());

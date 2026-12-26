@@ -26,6 +26,7 @@ the hints in the game show the buttons you use.
 - Resolution up to 4K, 60 to 240 frames per second at the right game speed
 - Keyboard and mouse, Xbox and PlayStation controllers, with matching pictures in the game's hints
 - F1 shows the current controls; everything can be rebound
+- Takes your own HD texture pack ([docs/HD_TEXTURES.md](docs/HD_TEXTURES.md); not included)
 - A menu for settings and controls, or RecompLauncher's
 
 **No game files are included.** You need your own disc.
@@ -50,7 +51,7 @@ through yet. See [docs/STATUS.md](docs/STATUS.md).
 
 ## Documents
 
-[Controls](docs/CONTROLS.md) · [The menu](docs/LAUNCHER.md) · [Status](docs/STATUS.md) ·
+[Controls](docs/CONTROLS.md) · [The menu](docs/LAUNCHER.md) · [HD textures](docs/HD_TEXTURES.md) · [Status](docs/STATUS.md) ·
 [How it works](docs/DISCOVERY.md) · [Releases and the set-up](docs/PACKAGING.md)
 
 ## Licence
