@@ -1,6 +1,6 @@
 # Status
 
-26 December 2026, version 0.1.10.
+26 December 2026, version 0.1.11.
 
 ## Checked
 
@@ -15,9 +15,14 @@
 - The phone's camera shows its picture.
 - Ten idle minutes at the title: no lost remote, and the title's movie plays.
 - Set-up from a disc image and from an extracted folder, through the program and as RecompLauncher calls it.
+- Set-up from an ISO and an RVZ without Dolphin in reach; its disc tool downloaded from dolphin-emu.org, through RecompLauncher.
+- Set-up with the compiler downloaded from Microsoft, on a PC whose Visual Studio and Vulkan SDK were left unused: the game
+  has the same machine code as one built with Visual Studio.
 
 ## Not checked yet
 
+- The set-up on a PC that never had Visual Studio.
+- The set-up from WBFS, CISO, GCZ and WIA images.
 - Most of the game after the first street, and whole chases from start to end.
 - The direction of dials.
 - Controllers in the hand (buttons, vibration), and the sound by ear.

@@ -29,4 +29,5 @@ struct Launch {
 bool launch_game(const Paths& p, const std::string& extra, Launch* out, std::string* err);
 std::string exit_reason(const Launch& l, DWORD code);  // one sentence for the player
 bool pick_folder(HWND owner, const char* title, std::string* out);
+bool pick_disc_image(HWND owner, const char* title, std::string* out);
 }  // namespace fe

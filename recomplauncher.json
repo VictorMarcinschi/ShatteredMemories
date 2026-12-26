@@ -5,8 +5,8 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your PAL disc of Silent Hill: Shattered Memories (Wii, SHLPA4): the extracted Data Partition, or the disc image if Dolphin is installed.",
-      "help": "In Dolphin: Properties, Filesystem, right-click Data Partition, Extract Entire Partition. The set-up checks every file and keeps its own copy (3.5 GB).",
+      "label": "Your PAL disc of Silent Hill: Shattered Memories (Wii, SHLPA4): the disc image, or its extracted Data Partition.",
+      "help": "ISO, RVZ, WBFS, CISO, GCZ or WIA, or the folder with sys and files. The set-up checks every file and keeps its own copy (3.5 GB).",
       "formats": [
         {
           "type": "folder"
@@ -17,6 +17,7 @@
             "iso",
             "rvz",
             "wbfs",
+            "ciso",
             "gcz",
             "wia"
           ]
@@ -56,6 +57,51 @@
       "--game={input:game}"
     ],
     "label": "Building the game from your disc",
+    "options": [
+      {
+        "id": "msvc",
+        "label": "Microsoft's C++ compiler",
+        "note": "Builds the game. If this PC has no Visual Studio, it is downloaded into the game's folder (about 95 MB). Nothing is installed in Windows.",
+        "os": [
+          "windows"
+        ],
+        "required": true,
+        "args": [
+          "--accept-msvc-license"
+        ],
+        "license": {
+          "name": "Microsoft Visual Studio Build Tools license terms",
+          "url": "https://go.microsoft.com/fwlink/?LinkId=2327714"
+        }
+      },
+      {
+        "id": "winsdk",
+        "label": "Microsoft's Windows SDK",
+        "note": "Goes with the compiler (about 35 MB), also only if this PC does not have it.",
+        "os": [
+          "windows"
+        ],
+        "required": true,
+        "args": [
+          "--accept-sdk-license"
+        ],
+        "license": {
+          "name": "Windows SDK license terms",
+          "url": "https://aka.ms/WinSDKLicenseURL"
+        }
+      },
+      {
+        "id": "dolphin",
+        "label": "Dolphin's disc tool",
+        "note": "Reads a disc image. Downloaded from dolphin-emu.org (20 MB) if Dolphin is not found on this PC. Not needed for an extracted folder.",
+        "os": [
+          "windows"
+        ],
+        "args": [
+          "--fetch-dolphin-tool"
+        ]
+      }
+    ],
     "done": [
       "{install}/build/release/shsm_game.exe",
       "{install}/gamedata/ready.txt"
@@ -828,6 +874,6 @@
       "gpu": "A graphics card with Vulkan 1.3",
       "storage": "About 8 GB"
     },
-    "notes": "The game is built on your PC, which needs Visual Studio 2022 or newer (or its Build Tools) with \"Desktop development with C++\", \"C++ Clang tools\" and \"C++ CMake tools\", and the Vulkan SDK. Windows only: the set-up does not run through Proton."
+    "notes": "The game is built on your PC. The set-up downloads the compiler it needs (130 MB) unless Visual Studio is installed, and Dolphin's disc tool (20 MB) for a disc image unless Dolphin is found. Windows only: the set-up does not run through Proton."
   }
 }

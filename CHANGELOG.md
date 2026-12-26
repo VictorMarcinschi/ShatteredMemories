@@ -1,5 +1,13 @@
 # Changes
 
+## 0.1.11
+
+- Setting up needs neither Visual Studio nor the Vulkan SDK any more. If this PC has no Visual Studio, the set-up downloads
+  Microsoft's compiler and Windows SDK (130 MB) into the game's folder, once you have accepted their licences. Nothing is
+  installed in Windows.
+- The set-up takes a disc image directly (ISO, RVZ, WBFS, CISO, GCZ, WIA). If Dolphin is not on this PC, it downloads
+  Dolphin's disc tool (20 MB) from dolphin-emu.org. A wrong disc is refused before anything is downloaded.
+
 ## 0.1.10
 
 - Textures no longer turn white after a long session. The renderer had room for 4,096 textures and never gave one back;

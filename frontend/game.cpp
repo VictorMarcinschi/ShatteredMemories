@@ -93,14 +93,16 @@ std::string exit_reason(const Launch& l, DWORD code) {
   return (last.empty() ? std::string("exit code ") + c : last) + ". Details: " + l.log;
 }
 
-bool pick_folder(HWND owner, const char* title, std::string* out) {
+static bool pick(HWND owner, const char* title, bool folder, std::string* out) {
   bool ok = false;
   const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
   IFileOpenDialog* d = nullptr;
   if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) {
     DWORD o = 0;
     d->GetOptions(&o);
-    d->SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+    d->SetOptions(o | (folder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST) | FOS_FORCEFILESYSTEM);
+    const COMDLG_FILTERSPEC types[] = {{L"Wii disc images", L"*.iso;*.rvz;*.wbfs;*.ciso;*.gcz;*.wia"}, {L"All files", L"*.*"}};
+    if (!folder) d->SetFileTypes(2, types);
     d->SetTitle(wide(title).c_str());
     IShellItem* it = nullptr;
     if (SUCCEEDED(d->Show(owner)) && SUCCEEDED(d->GetResult(&it))) {
@@ -117,4 +119,6 @@ bool pick_folder(HWND owner, const char* title, std::string* out) {
   if (SUCCEEDED(co)) CoUninitialize();
   return ok;
 }
+bool pick_folder(HWND owner, const char* title, std::string* out) { return pick(owner, title, true, out); }
+bool pick_disc_image(HWND owner, const char* title, std::string* out) { return pick(owner, title, false, out); }
 }  // namespace fe

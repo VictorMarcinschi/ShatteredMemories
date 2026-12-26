@@ -4,16 +4,21 @@ Makes the playable game on this PC from the player's own disc (docs/PACKAGING.md
 
   powershell -ExecutionPolicy Bypass -File tools\setup.ps1 -Game <folder or disc image>
 
--Game is the extracted DATA partition of the PAL disc (SHLPA4), or a disc image (ISO, RVZ, WBFS, GCZ, WIA) when
-Dolphin's own DolphinTool.exe is installed: that program reads the image, this project never decrypts and holds no
-keys. Without -Game the files kept from an earlier set-up are used (a rebuild after an update).
+-Game is a disc image of the PAL disc (SHLPA4; ISO, RVZ, WBFS, CISO, GCZ, WIA), or its extracted DATA partition. Dolphin's
+own DolphinTool.exe reads the image: the one on this PC, or with -FetchDolphinTool one downloaded from dolphin-emu.org
+(20 MB, tools\toolchain.ps1). This project never decrypts and holds no keys. Without -Game the files kept from an earlier
+set-up are used (a rebuild after an update).
 
-Steps: check the build tools, copy the game files to gamedata\extracted\DATA, build the recompiler, translate
+The game is compiled with the Visual Studio of this PC when it has all that is needed. Otherwise Microsoft's compiler and
+Windows SDK are downloaded into buildtools\ (tools\toolchain.ps1), which takes the two switches: they say that the player has
+accepted Microsoft's licences, https://go.microsoft.com/fwlink/?LinkId=2327714 and https://aka.ms/WinSDKLicenseURL.
+
+Steps: find or fetch the build tools, copy the game files to gamedata\extracted\DATA, build the recompiler, translate
 main.dol to C++ (generated\), compile the game (build\release\shsm_game.exe). Finished steps are not repeated.
 Output: "progress <0-1> <text>" lines, "wrong-input game <reason>" when the files are not the right game, the reason
-last when it stops. Exit codes: 0 done, 1 stopped, 2 build tools missing.
+last when it stops. Exit codes: 0 done, 1 stopped, 2 a licence is not accepted.
 #>
-param([string]$Game = '', [int]$Jobs = 0)
+param([string]$Game = '', [int]$Jobs = 0, [switch]$AcceptMsvcLicense, [switch]$AcceptSdkLicense, [switch]$FetchDolphinTool)
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {}
 $Root = Split-Path -Parent $PSScriptRoot
@@ -22,6 +27,7 @@ $Data = Join-Path $Root 'gamedata'
 $Disc = Join-Path $Data 'extracted\DATA'
 $Ready = Join-Path $Data 'ready.txt'          # written last: a set-up that was cut short never looks finished
 $Copied = Join-Path $Data 'extracted\complete.txt'
+$Tools = Join-Path $Root 'buildtools'
 $Config = Join-Path $Root 'tools\recomp\config\SHLPA4'
 $Exe = Join-Path $Root 'build\release\shsm_game.exe'
 $Version = (Get-Content -LiteralPath (Join-Path $Root 'VERSION') -TotalCount 1).Trim()
@@ -53,45 +59,81 @@ if ($haveFiles -and (Test-Path -LiteralPath $Exe) -and (Test-Path -LiteralPath $
 }
 Remove-Item -LiteralPath $Ready -ErrorAction SilentlyContinue
 
-# --- 1. build tools ---
-Progress 0.01 'Checking the build tools'
-$missing = @()
-$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-$vs = if (Test-Path -LiteralPath $vswhere) { & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath }
-if (-not $vs) { $missing += 'Visual Studio 2022 or newer (or its Build Tools) with "Desktop development with C++"' }
-else {
-    if (-not ((Test-Path -LiteralPath "$vs\VC\Tools\Llvm\x64\bin\clang-cl.exe") -or (Get-Command clang-cl -ErrorAction SilentlyContinue))) {
-        $missing += '"C++ Clang tools for Windows" (in the Visual Studio Installer, Individual components)'
-    }
-    if (-not ((Test-Path -LiteralPath "$vs\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe") -or (Get-Command cmake -ErrorAction SilentlyContinue))) {
-        $missing += '"C++ CMake tools for Windows" (in the Visual Studio Installer, Individual components)'
+# --- the disc image: what can be said about it before anything is downloaded ---
+function Test-DiscId([string]$id) {
+    if ($id -ne 'SHLPA4') { Wrong-Input "This is the disc $id. The game needs the PAL disc of Silent Hill: Shattered Memories, SHLPA4." }
+}
+$byHand = 'Or extract the disc yourself: in Dolphin, Properties, Filesystem, right-click Data Partition, Extract Entire Partition. Then choose that folder.'
+$dolphin = $null
+if ($Game -and -not $haveFiles) {
+    if (-not (Test-Path -LiteralPath $Game)) { Wrong-Input "There is nothing at $Game." }
+    if (Test-Path -LiteralPath $Game -PathType Leaf) {
+        # the disc's header is stored as it is in every format but GCZ: at 0 (ISO), 0x58 (WIA, RVZ), 0x200 (WBFS), 0x8000
+        # (CISO), with the Wii's magic number 0x18 after its start (Dolphin's docs/WiaAndRvz.md, WiiBrew)
+        $head = New-Object byte[] 0x8020
+        $f = [IO.File]::Open($Game, 'Open', 'Read', 'ReadWrite')
+        try { [void]$f.Read($head, 0, $head.Length) } finally { $f.Dispose() }
+        foreach ($at in 0, 0x58, 0x200, 0x8000) {
+            if ([BitConverter]::ToString($head, $at + 0x18, 4) -eq '5D-1C-9E-A3') { Test-DiscId ([Text.Encoding]::ASCII.GetString($head, $at, 6)); break }
+        }
+        if ($env:SHSM_TOOLCHAIN -ne 'download') {
+            $dolphin = @($env:DOLPHIN_TOOL, (Get-Command DolphinTool -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source),
+                         "$env:ProgramFiles\Dolphin-x64\DolphinTool.exe", "$env:ProgramFiles\Dolphin\DolphinTool.exe",
+                         "$env:ProgramFiles\Dolphin Emulator\DolphinTool.exe") |
+                Where-Object { $_ -and (Test-Path -LiteralPath $_) -and ("$(& $_ extract --help)" -match '--partition') } |  # old ones cannot extract
+                Select-Object -First 1
+        }
+        if (-not $dolphin -and -not $FetchDolphinTool) {
+            Stop-Setup "A disc image is read with Dolphin's disc tool, which is not on this PC. Turn on its download (20 MB), then press Set Up again. $byHand"
+        }
     }
 }
-$sdk = if ($env:VULKAN_SDK) { $env:VULKAN_SDK } else { [Environment]::GetEnvironmentVariable('VULKAN_SDK', 'Machine') }
-if (-not $sdk -or -not (Test-Path -LiteralPath $sdk)) { $missing += 'the Vulkan SDK (https://vulkan.lunarg.com)' }
-if ($missing) { Stop-Setup ('To build the game this PC still needs: ' + ($missing -join '; ') + '. Install that, then press Set Up again.') 2 }
+
+# --- 1. build tools ---
+Progress 0.01 'Checking the build tools'
+. (Join-Path $PSScriptRoot 'toolchain.ps1')
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$vs = if (Test-Path -LiteralPath $vswhere) { & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath }
+$installed = $env:SHSM_TOOLCHAIN -ne 'download' -and $vs -and (Test-Path -LiteralPath "$vs\VC\Tools\Llvm\x64\bin\clang-cl.exe") -and
+    (Test-Path -LiteralPath "$vs\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe") -and
+    (Test-Path -LiteralPath "$vs\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe") -and
+    (Test-Path -Path "${env:ProgramFiles(x86)}\Windows Kits\10\Include\*\um\windows.h")
+# (SHSM_TOOLCHAIN=download: as if there were none, for tools\release\test_toolchain.ps1)
+# what a set-up once downloaded is used again: the same compiler, so an update compiles only what changed
+$buildArgs = @()
+$cmake = "$vs\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+if ((Test-Toolchain $Tools) -or -not $installed) {
+    if (-not (Test-Toolchain $Tools)) {
+        if (-not ($AcceptMsvcLicense -and $AcceptSdkLicense)) {
+            Stop-Setup ("The game is compiled on this PC, with Microsoft's C++ compiler and Windows SDK. Accept their licences to download " +
+                        'them (130 MB), then press Set Up again.') 2
+        }
+        try { Get-Toolchain $Tools { param($part, $text) Progress (0.01 + 0.07 * $part) $text } } catch { Stop-Setup $_.Exception.Message }
+    }
+    $buildArgs = '-Tools', $Tools
+    $cmake = "$Tools\cmake\bin\cmake.exe"
+}
 
 # --- 2. the game files ---
 if ($Game -and -not $haveFiles) {
-    if (-not (Test-Path -LiteralPath $Game)) { Wrong-Input "There is nothing at $Game." }
     New-Item -ItemType Directory -Force $Data | Out-Null
     $free = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Data)).AvailableFreeSpace
     if ($free -lt $total + 4GB) { Stop-Setup ('The drive needs {0:0} GB free for the game files and the build; {1:0} GB are free.' -f (($total + 4GB) / 1GB), ($free / 1GB)) }
-    $src = $null
+    $src = $tmp = $null
     if (Test-Path -LiteralPath $Game -PathType Leaf) {
-        # a disc image: Dolphin's own tool extracts it, when the player has it
-        $tool = @($env:DOLPHIN_TOOL, (Get-Command DolphinTool -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source),
-                  "$env:ProgramFiles\Dolphin-x64\DolphinTool.exe", "$env:ProgramFiles\Dolphin\DolphinTool.exe",
-                  "$env:ProgramFiles\Dolphin Emulator\DolphinTool.exe") | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
-        if (-not $tool) {
-            Wrong-Input ('A disc image needs DolphinTool.exe, and it was not found on this PC. Extract the disc yourself instead: in Dolphin, ' +
-                         'Properties, Filesystem, right-click Data Partition, Extract Entire Partition. Then choose that folder.')
+        # a disc image: Dolphin's own tool reads it, the one of this PC (checked above) or else the downloaded one
+        if (-not $dolphin) {
+            try { $dolphin = Get-DolphinTool (Join-Path $Tools 'dolphin') $cmake { param($part, $text) Progress (0.08 + 0.02 * $part) $text } }
+            catch { Stop-Setup "$($_.Exception.Message) Check the internet connection, then press Set Up again. $byHand" }
         }
-        Progress 0.03 'Extracting the disc with DolphinTool'
+        $m = & $dolphin header -i $Game | Select-String -Pattern '^Game ID:\s*(\S+)' | Select-Object -First 1
+        if (-not $m) { Wrong-Input "Dolphin's disc tool cannot read this file as a disc image. It may be damaged or cut short." }
+        Test-DiscId $m.Matches[0].Groups[1].Value
+        Progress 0.10 'Extracting the disc. This can take a few minutes'
         $tmp = Join-Path $Data 'extract_tmp'  # ours: what a cancelled run left goes first
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
-        & $tool extract -i $Game -o $tmp -q | Out-Null
-        if ($LASTEXITCODE) { Wrong-Input "DolphinTool could not read this disc image (code $LASTEXITCODE)." }
+        & $dolphin extract -i $Game -o $tmp -p DATA -q | Out-Null
+        if ($LASTEXITCODE) { Wrong-Input "Dolphin's disc tool could not extract this disc image (code $LASTEXITCODE). It may be damaged." }
         $src = $tmp
     } else { $src = (Resolve-Path -LiteralPath $Game).ProviderPath }
     # the folder with sys\main.dol: this one, DATA below it, or its parent (sys or files was chosen)
@@ -110,12 +152,14 @@ if ($Game -and -not $haveFiles) {
     }
     $done = 0.0
     foreach ($f in $want) {
-        Progress (0.03 + 0.17 * [Math]::Round($done / $total, 2)) 'Copying the game files'
+        Progress (0.12 + 0.08 * [Math]::Round($done / $total, 2)) $(if ($tmp) { 'Checking the game files' } else { 'Copying the game files' })
         $to = Join-Path $Disc $f.path
         $have = Get-Item -LiteralPath $to -ErrorAction SilentlyContinue
         if (-not $have -or $have.Length -ne $f.size -or (Sha1 $to) -ne $f.sha) {
             New-Item -ItemType Directory -Force (Split-Path -Parent $to) | Out-Null
-            Copy-Item -LiteralPath (Join-Path $dir $f.path) -Destination $to -Force
+            # what was extracted here is moved: no second copy of 3.5 GB
+            if ($tmp) { Move-Item -LiteralPath (Join-Path $dir $f.path) -Destination $to -Force }
+            else { Copy-Item -LiteralPath (Join-Path $dir $f.path) -Destination $to -Force }
             if ((Sha1 $to) -ne $f.sha) { Wrong-Input "$($f.path) differs from the PAL disc's: the dump or the extraction is damaged." }
         }
         $done += $f.size
@@ -123,7 +167,7 @@ if ($Game -and -not $haveFiles) {
     if (Test-Path -LiteralPath (Join-Path $Data 'extract_tmp')) { Remove-Item -LiteralPath (Join-Path $Data 'extract_tmp') -Recurse -Force }
     Set-Content -LiteralPath $Copied -Value $dol.sha -Encoding ascii
 } elseif (-not $haveFiles) {
-    Wrong-Input 'The game files are not here yet. Choose the extracted Data Partition of your disc.'
+    Wrong-Input 'The game files are not here yet. Choose your disc image, or its extracted Data Partition.'
 }
 
 # --- 3 to 5. build ---
@@ -136,7 +180,7 @@ Set-Content -LiteralPath $log -Value "set-up of $Version, $Jobs jobs" -Encoding 
 function Build([string]$target, [double]$from, [double]$to, [string]$text) {
     Progress $from $text
     $ErrorActionPreference = 'Continue'
-    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'build.ps1') -Config Release -Jobs $Jobs -Target $target 2>&1 |
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'build.ps1') -Config Release -Jobs $Jobs -Target $target @buildArgs 2>&1 |
         ForEach-Object {
             $l = "$_"
             Add-Content -LiteralPath $log -Value $l -Encoding utf8

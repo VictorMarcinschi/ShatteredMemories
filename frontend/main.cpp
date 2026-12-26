@@ -297,6 +297,7 @@ struct App {
       case Page::Home: return int(home_items().size());
       case Page::Settings: return int(st::table().size());
       case Page::Controls: return in::kActions;
+      case Page::Setup: return setup.state == Setup::kIdle || setup.state == Setup::kFailed ? 3 : 1;
       default: return 1;
     }
   }
@@ -305,6 +306,7 @@ struct App {
     mouse_light = false;
     if (dy) sel = (sel + dy + count()) % count();
     if (dx && page == Page::Settings) change(sel, dx);
+    if (dx && page == Page::Setup) sel = std::clamp(sel + dx, 0, count() - 1);
     if (dx && page == Page::Controls) col = std::clamp(col + dx, 0, 1);
   }
   void activate() {
@@ -327,7 +329,8 @@ struct App {
       case Page::Setup:
         if (setup.state == Setup::kRunning) break;
         if (setup.state == Setup::kDone) go(Page::Home);
-        else choose_disc();
+        else if (sel == 2) for (const wchar_t* url : kLicences) ShellExecuteW(hwnd, L"open", url, nullptr, nullptr, SW_SHOWNORMAL);
+        else choose_disc(sel == 1);
         break;
     }
   }
@@ -362,9 +365,13 @@ struct App {
     game_running = false;
     if (code) say("The game stopped: " + exit_reason(running, code), kRed, 20);
   }
-  void choose_disc() {
-    std::string dir;
-    if (pick_folder(hwnd, "The extracted DATA partition of your disc (the folder with sys and files)", &dir)) setup.start(paths, dir);
+  void choose_disc(bool folder) {
+    std::string disc;
+    if (folder ? pick_folder(hwnd, "The extracted DATA partition of your disc (the folder with sys and files)", &disc)
+               : pick_disc_image(hwnd, "Your disc image of Silent Hill: Shattered Memories (Wii, PAL)", &disc)) {
+      setup.start(paths, disc, {true, true, true});  // the page says so
+      sel = 0;
+    }
   }
 
   // ---- drawing ----
@@ -506,13 +513,18 @@ struct App {
     };
     if (setup.state == Setup::kIdle || setup.state == Setup::kFailed) {
       para("This program contains nothing from the game. It turns your own copy into a Windows program, on this PC, once.", kText);
-      para("You need the PAL disc of the Wii game (SHLPA4), extracted: open your disc image in Dolphin, choose Properties, Filesystem, "
-           "right-click Data Partition and extract the entire partition. Then select that folder here.", kText);
-      para("The set-up uses Visual Studio (or its Build Tools) with C++, clang and CMake, and the Vulkan SDK. It says what is missing.", kDim);
+      para("You need the PAL disc of the Wii game (SHLPA4): a disc image (ISO, RVZ, WBFS), or the folder of its extracted Data Partition.", kText);
+      para("The game is compiled on this PC. The set-up downloads what is missing into the game's folder: Microsoft's compiler and SDK "
+           "(130 MB) and Dolphin's disc tool (20 MB). Nothing is installed in Windows. Choosing your disc accepts Microsoft's licences.", kText);
       if (setup.state == Setup::kFailed) para(setup.text, kRed);
-      c.panel(150, y, 430, 66, with_alpha(kLight, a), 6, 2, 0, 0.10f);
-      c.text(1, "Select the folder", 365, y + 44, 32, with_alpha(kLight, a), 1);
-      hits.push_back({150, y, 430, 66, kIdHome});
+      const char* const buttons[] = {"Choose disc image", "Choose folder", "Read the licences"};
+      for (int i = 0; i < 3; ++i) {
+        const float x = 150 + float(i) * 390;
+        const uint32_t col_ = with_alpha(i == sel ? kLight : kDim, a);
+        c.panel(x, y, 370, 66, col_, 6, 2, 0, i == sel ? 0.10f : 0.0f);
+        c.text(1, buttons[i], x + 185, y + 44, 32, col_, 1);
+        hits.push_back({x, y, 370, 66, kIdHome + i});
+      }
     } else {
       para(setup.state == Setup::kDone ? "Everything is ready." : setup.text, kText);
       c.panel(160, y, 1150, 14, with_alpha(kFaint, a), 4, 1.5f);
@@ -565,7 +577,7 @@ struct App {
     if (id >= kIdPad) sel = id - kIdPad, col = 1;
     else if (id >= kIdKey) sel = id - kIdKey, col = 0;
     else if (id >= kIdSetting) sel = id % 1000;
-    else if (id >= kIdHome && page == Page::Home) sel = id - kIdHome;
+    else if (id >= kIdHome && (page == Page::Home || page == Page::Setup)) sel = id - kIdHome;
   }
   void click(float x, float y) {
     const int id = hit(x, y);
@@ -762,6 +774,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   std::string preview, game, extra, user;
   uint32_t pw = 1920, ph = 1080;
   bool prepare = false, play = false;
+  Accepted accepted;
   int argc = 0;
   wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   for (int i = 1; i < argc; ++i) {
@@ -769,6 +782,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     auto next = [&]() { return i + 1 < argc ? utf8(argv[++i]) : std::string(); };
     if (a == "--prepare") prepare = true;
     else if (a == "--play") play = true;
+    else if (a == "--accept-msvc-license") accepted.msvc = true;
+    else if (a == "--accept-sdk-license") accepted.sdk = true;
+    else if (a == "--fetch-dolphin-tool") accepted.dolphin = true;
     else if (a.rfind("--game=", 0) == 0) game = a.substr(7);
     else if (a == "--user") user = next();
     else if (a == "--preview") preview = next();
@@ -777,7 +793,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   }
   LocalFree(argv);
   app.paths = find_paths(user);
-  if (prepare) return run_prepare(app.paths, game);
+  if (prepare) return run_prepare(app.paths, game, accepted);
   wchar_t rl[8] = {};
   if (GetEnvironmentVariableW(L"RECOMPLAUNCHER", rl, 8) && preview.empty()) play = true;  // it has its own menus
   if (play) {

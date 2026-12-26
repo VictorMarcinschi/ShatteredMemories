@@ -1,6 +1,7 @@
 <#
 Makes the release zip (docs/PACKAGING.md): ShatteredMemories.exe, recomplauncher.json, the source and the set-up
-script. The game itself is built on the player's PC from their own disc; nothing from the disc goes in.
+script. The game itself is built on the player's PC from their own disc; nothing from the disc goes in. The shaders go in
+compiled (prebuilt\shaders), so that the player's PC needs no shader compiler.
 
   tools\release\package.ps1 [-Out out]      writes out\ShatteredMemories-<version>-Windows-x64.zip
 
@@ -15,10 +16,15 @@ $name = "ShatteredMemories-$version-Windows-x64"
 $exe = 'build\release\ShatteredMemories.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw "$exe is missing: tools\build.ps1 -Config Release -Target shsm_frontend" }
 
+foreach ($t in 'shsm_shaders', 'shsm_ui_shaders') {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1 -Config Release -Target $t | Out-Null
+    if ($LASTEXITCODE) { throw "building $t failed" }
+}
+
 $top = 'recomplauncher.json', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'VERSION', 'CHANGELOG.md', 'CMakeLists.txt', 'CMakePresets.json'
 $dirs = 'runtime', 'launcher', 'frontend', 'third_party', 'docs', 'tests', 'tools\recomp', 'tools\gxreplay', 'tools\release'
-$single = 'tools\setup.ps1', 'tools\build.ps1'
-$source = '.cpp', '.h', '.inc', '.c', '.ico', '.vert', '.frag', '.comp', '.glsl', '.txt', '.md', '.ps1', '.py', '.json', '.s', '.S'
+$single = 'tools\setup.ps1', 'tools\build.ps1', 'tools\toolchain.ps1', 'tools\toolchain.txt'
+$source = '.cpp', '.h', '.inc', '.c', '.ico', '.vert', '.frag', '.comp', '.glsl', '.txt', '.md', '.ps1', '.py', '.json', '.s', '.S', '.def'
 
 $stage = Join-Path $Root (Join-Path $Out "stage-$version-$(Get-Date -Format yyyyMMddHHmmss)")
 $dest = Join-Path $stage $name
@@ -40,6 +46,10 @@ foreach ($rel in $files) {
     Copy-Item -LiteralPath $rel -Destination $to
 }
 Copy-Item -LiteralPath $exe -Destination $dest
+$shaders = Join-Path $dest 'prebuilt\shaders'
+New-Item -ItemType Directory -Force $shaders | Out-Null
+# one header for each source of this build; materials_table.h is made on the player's PC
+Get-ChildItem -Path build\release\shaders\*.h -Exclude materials_table.h | Copy-Item -Destination $shaders
 $zip = Join-Path $Root (Join-Path $Out "$name.zip")
 # Written entry by entry: Compress-Archive of Windows PowerShell stores the paths with backslashes, which other
 # unpackers take for a part of the name.

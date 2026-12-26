@@ -32,12 +32,12 @@ the hints in the game show the buttons you use.
 
 ## How to play
 
-1. Install Visual Studio 2022 or newer (the free Build Tools are enough) with "Desktop development with C++",
-   "C++ Clang tools for Windows" and "C++ CMake tools for Windows", and the [Vulkan SDK](https://vulkan.lunarg.com).
-2. In Dolphin, open the properties of your disc image, go to Filesystem, right-click Data Partition and choose
-   Extract Entire Partition.
-3. Start `ShatteredMemories.exe`, choose Set Up and select that folder. The game is compiled once on your PC.
-4. Play.
+1. Start `ShatteredMemories.exe`, choose Set Up and select your disc image (ISO, RVZ, WBFS, CISO, GCZ or WIA), or the
+   folder of its extracted Data Partition.
+2. Wait a few minutes: the game is compiled once on your PC. What is missing there is downloaded into the game's folder:
+   Microsoft's compiler and Windows SDK (130 MB), once you have accepted their licences, and
+   [Dolphin](https://dolphin-emu.org/)'s disc tool (20 MB) to read a disc image. Nothing is installed in Windows.
+3. Play.
 
 You need Windows 10 or 11 (64-bit), a processor with AVX2, a graphics card with Vulkan 1.3 and about 8 GB of space.
 

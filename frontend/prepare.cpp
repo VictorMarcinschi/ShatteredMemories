@@ -7,11 +7,14 @@ namespace fe {
 namespace {
 // powershell -File tools\setup.ps1 with its output on `out`; in a job of its own, so that closing this program
 // (or RecompLauncher's Cancel) also ends the compilers it started.
-bool start_script(const Paths& p, const std::string& game, HANDLE out, HANDLE* job, HANDLE* process) {
+bool start_script(const Paths& p, const std::string& game, Accepted accepted, HANDLE out, HANDLE* job, HANDLE* process) {
   std::string folder = game;
   while (!folder.empty() && (folder.back() == '\\' || folder.back() == '/')) folder.pop_back();  // no \" at the end
   std::wstring cmd = L"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + wide(p.root) + L"\\tools\\setup.ps1\"";
   if (!folder.empty()) cmd += L" -Game \"" + wide(folder) + L"\"";
+  if (accepted.msvc) cmd += L" -AcceptMsvcLicense";
+  if (accepted.sdk) cmd += L" -AcceptSdkLicense";
+  if (accepted.dolphin) cmd += L" -FetchDolphinTool";
   *job = CreateJobObjectW(nullptr, nullptr);
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
   li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -34,10 +37,10 @@ bool start_script(const Paths& p, const std::string& game, HANDLE out, HANDLE* j
 }
 }  // namespace
 
-int run_prepare(const Paths& p, const std::string& game) {
+int run_prepare(const Paths& p, const std::string& game, Accepted accepted) {
   HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE), own = nullptr, job = nullptr, process = nullptr;
   if (!out || out == INVALID_HANDLE_VALUE) out = own = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-  if (!start_script(p, game, out, &job, &process)) return kExitCannotStart;
+  if (!start_script(p, game, accepted, out, &job, &process)) return kExitCannotStart;
   WaitForSingleObject(process, INFINITE);
   DWORD code = 1;
   GetExitCodeProcess(process, &code);
@@ -47,7 +50,7 @@ int run_prepare(const Paths& p, const std::string& game) {
   return int(code);
 }
 
-void Setup::start(const Paths& p, const std::string& game) {
+void Setup::start(const Paths& p, const std::string& game, Accepted accepted) {
   stop();
   progress = at_ = 0;
   text = line_ = "Starting";
@@ -57,7 +60,7 @@ void Setup::start(const Paths& p, const std::string& game) {
   SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
   CreatePipe(&rd, &wr, &sa, 0);
   SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
-  const bool ok = start_script(p, game, wr, &job_, &process);
+  const bool ok = start_script(p, game, accepted, wr, &job_, &process);
   CloseHandle(wr);
   if (!ok) {
     CloseHandle(rd);

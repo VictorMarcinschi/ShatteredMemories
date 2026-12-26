@@ -4,6 +4,7 @@
 /userdata/
 /build*/
 /out/
+/prebuilt/
 
 # Captures, logs, dumps, profiles
 *.log
