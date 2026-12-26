@@ -46,7 +46,7 @@ if ($Image) {
     # a disc with another name, and an image without the permission to fetch the tool: refused, nothing downloaded
     $fake = New-Object byte[] 0x10000
     [Text.Encoding]::ASCII.GetBytes('SHLE00').CopyTo($fake, 0)
-    [byte[]](0x5D, 0x1C, 0x9E, 0xA3).CopyTo($fake, 0x18)
+    ([byte[]](0x5D, 0x1C, 0x9E, 0xA3)).CopyTo($fake, 0x18)
     [IO.File]::WriteAllBytes("$Work\wrong.iso", $fake)
     $all = '--accept-msvc-license', '--accept-sdk-license'
     $r = Invoke-Prepare ($all + '--fetch-dolphin-tool' + "`"--game=$Work\wrong.iso`"")
