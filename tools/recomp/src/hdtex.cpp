@@ -209,14 +209,17 @@ bool parse_name(const std::string& s, hd::Entry* e) {
   return true;
 }
 
-bool load_dds(const fs::path& p, std::vector<uint8_t>* d, uint32_t* w, uint32_t* h) {
+enum Bad { kFine, kFormat, kSize, kCut };
+Bad load_dds(const fs::path& p, const hd::Entry& e, std::vector<uint8_t>* d, uint32_t* w, uint32_t* h) {
   std::ifstream f(p, std::ios::binary);
   uint8_t head[128];
-  if (!f.read(reinterpret_cast<char*>(head), 128) || std::memcmp(head, "DDS ", 4) || std::memcmp(head + 84, "DXT5", 4)) return false;
+  if (!f.read(reinterpret_cast<char*>(head), 128)) return kCut;
+  if (std::memcmp(head, "DDS ", 4) || std::memcmp(head + 84, "DXT5", 4)) return kFormat;
   std::memcpy(h, head + 12, 4), std::memcpy(w, head + 16, 4);
-  if (!*w || !*h || *w > 4096 || *h > 4096) return false;
+  if (!*w || !*h || *w > 4096 || *h > 4096) return kSize;
+  if (*w % e.w || *h % e.h || *w / e.w > 255 || *h / e.h > 255) return kSize;  // whole multiples only: the shader divides by them
   d->resize(hd::level_bytes(*w, *h, 3));
-  return bool(f.read(reinterpret_cast<char*>(d->data()), std::streamsize(d->size())));
+  return f.read(reinterpret_cast<char*>(d->data()), std::streamsize(d->size())) ? kFine : kCut;
 }
 }  // namespace
 
@@ -224,7 +227,7 @@ int cmd_textures(const char* pack_dir, const char* out_path) {
   std::vector<Source> found;
   std::error_code ec;
   for (fs::recursive_directory_iterator it(fs::path(std::u8string(pack_dir, pack_dir + std::strlen(pack_dir))), ec), end; !ec && it != end; it.increment(ec)) {
-    if (!it->is_regular_file(ec) || it->path().extension() != L".dds") continue;
+    if (!it->is_regular_file(ec) || _wcsicmp(it->path().extension().c_str(), L".dds")) continue;
     std::string stem;
     for (wchar_t c : it->path().stem().wstring()) stem += c < 128 ? char(c) : '?';
     if (hd::Entry e; parse_name(stem, &e)) found.push_back({it->path(), e});
@@ -242,19 +245,15 @@ int cmd_textures(const char* pack_dir, const char* out_path) {
   uint64_t at = (sizeof(hd::Header) + found.size() * sizeof(hd::Entry) + 63) / 64 * 64;
   f.seekp(std::streamoff(at));
   std::vector<hd::Entry> index;
-  std::atomic<size_t> next{0}, bad{0};
+  std::atomic<size_t> next{0}, bad[4] = {};
   std::mutex mu;
   auto work = [&] {
     std::vector<uint8_t> d;
     for (size_t i; (i = next++) < found.size();) {
       uint32_t w = 0, h = 0;
-      if (!load_dds(found[i].path, &d, &w, &h)) {
-        ++bad;
-        continue;
-      }
       hd::Entry e = found[i].e;
-      if (w % e.w || h % e.h || w / e.w > 255 || h / e.h > 255) {  // whole multiples only: the shader divides by them
-        ++bad;
+      if (const Bad b = load_dds(found[i].path, e, &d, &w, &h)) {
+        ++bad[b];
         continue;
       }
       convert(d, w, h, &e.levels, &e.bc);
@@ -274,12 +273,17 @@ int cmd_textures(const char* pack_dir, const char* out_path) {
   f.write(reinterpret_cast<const char*>(&head), sizeof head);
   f.write(reinterpret_cast<const char*>(index.data()), std::streamsize(index.size() * sizeof(hd::Entry)));
   f.close();
+  char why[200] = "";
+  if (const size_t n = bad[kFormat] + bad[kSize] + bad[kCut])
+    std::snprintf(why, sizeof why, "%zu left out: %zu not DXT5 (BC3), %zu over 4096 or not a whole multiple of the original's size, %zu cut short",
+                  n, bad[kFormat].load(), bad[kSize].load(), bad[kCut].load());
   if (!f || index.empty()) {
     fs::remove(out, ec);
-    std::fprintf(stderr, index.empty() ? "the pack's files could not be read (BC3 / DXT5 .dds expected)\n" : "could not write %s: is the drive full?\n", out_path);
+    if (index.empty()) std::fprintf(stderr, "none of its files can be read. %s\n", why);
+    else std::fprintf(stderr, "could not write %s: is the drive full?\n", out_path);
     return index.empty() ? 3 : 1;
   }
-  std::printf("textures: %zu (%zu unusable), %.0f MB\n", index.size(), bad.load(), double(at) / 1048576.0);
+  std::printf("textures: %zu, %.0f MB%s%s\n", index.size(), double(at) / 1048576.0, *why ? "; " : "", why);
   return 0;
 }
 }  // namespace shsm

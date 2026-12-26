@@ -1,5 +1,11 @@
 # Changes
 
+## 0.1.13
+
+- HD textures: the set-up checks a pack before it does anything else. One for another game or console, or one of PNG files, is
+  refused at once with the reason. Files that cannot be used are left out and counted, with the reason
+  ([what a pack needs](docs/HD_TEXTURES.md#what-a-pack-needs)).
+
 ## 0.1.12
 
 - HD textures: the set-up takes your own copy of an HD pack made for the Wii version in Dolphin (.rar, .zip, .7z or a

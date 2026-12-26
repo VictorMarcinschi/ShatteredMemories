@@ -61,15 +61,47 @@ if ($Textures -and -not (Test-Path -LiteralPath $Textures)) { Wrong-Input "There
 # The pack's names are long: \\?\ lifts Windows' limit of 260 characters for a path.
 function Long-Path([string]$p) { if ($p.StartsWith('\\?\')) { $p } elseif ($p.StartsWith('\\')) { '\\?\UNC\' + $p.Substring(2) } else { '\\?\' + $p } }
 function Remove-Unpacked([string]$p) { if (Test-Path -LiteralPath $p) { [IO.Directory]::Delete((Long-Path $p), $true) } }
+function Test-Space($item) {
+    $free = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Data)).AvailableFreeSpace
+    $need = if ($item.PSIsContainer) { 10GB } else { 25GB }
+    if ($free -lt $need) { Stop-Setup ('The HD textures need {0:0} GB free while they are converted; {1:0} GB are free.' -f ($need / 1GB), ($free / 1GB)) }
+}
+# What the names tell, before anything is unpacked, downloaded or built. shsm_recomp looks into the files later.
+function Test-Textures {
+    if (-not $Textures) { return }
+    $item = Get-Item -LiteralPath $Textures
+    if ($item.PSIsContainer) {
+        $names = @([IO.Directory]::EnumerateFiles((Long-Path $item.FullName), '*', 'AllDirectories'))
+    } else {
+        $ErrorActionPreference = 'Continue'
+        $names = @(& "$env:SystemRoot\System32\tar.exe" -tf $item.FullName 2>$null)
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        if ($code) { Wrong-Input 'Windows could not read this archive. Unpack it yourself and choose the folder, or leave the HD textures out.' 'textures' }
+    }
+    $known = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($l in [IO.File]::ReadAllLines((Join-Path $Config 'texture_hashes.txt'))) { if ($l[0] -ne '#') { [void]$known.Add($l) } }
+    $named = $plain = $fits = $other = 0
+    foreach ($n in $names) {
+        if ($n -notmatch '(?:^|[\\/])tex1_\d+x\d+_(?:m_)?([0-9a-f]{16})_(?:[0-9a-f]{16}_)?(\d{1,2})\.(\w+)$') { continue }
+        if ($Matches[3] -ne 'dds') { $other++; continue }
+        $named++
+        if ([int]$Matches[2] -lt 4) { $plain++ } elseif ($known.Contains($Matches[1])) { $fits++ }
+    }
+    if (-not $named) {
+        if ($other) { Wrong-Input 'The files of this HD texture pack are not .dds files. The set-up reads packs of DXT5 (BC3) .dds files, not PNG.' 'textures' }
+        Wrong-Input "This is not an HD texture pack for Dolphin: no file in it is named tex1_... Packs for the PlayStation 2 or PSP version do not fit." 'textures'
+    }
+    if (-not $fits) { Wrong-Input 'None of the files in this HD texture pack belongs to this game. It must be made for the Wii version of Silent Hill: Shattered Memories.' 'textures' }
+    [Console]::Out.WriteLine("textures: $fits of $named files fit this disc; $plain are film grain or fonts, which stay original")
+}
 function Import-Textures([double]$at) {
     if (-not $Textures) { return }
     $item = Get-Item -LiteralPath $Textures
     $size = if ($item.PSIsContainer) { 0 } else { $item.Length }
     $key = "$($item.FullName) $size $($item.LastWriteTimeUtc.Ticks) $(Sha1 $Tool)"
     if ((Test-Path -LiteralPath $HdFile) -and (Test-Path -LiteralPath $HdStamp) -and (Get-Content -LiteralPath $HdStamp -TotalCount 1 -Encoding utf8) -eq $key) { return }
-    $free = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Data)).AvailableFreeSpace
-    $need = if ($item.PSIsContainer) { 10GB } else { 25GB }
-    if ($free -lt $need) { Stop-Setup ('The HD textures need {0:0} GB free while they are converted; {1:0} GB are free.' -f ($need / 1GB), ($free / 1GB)) }
+    Test-Space $item
     $from = $item.FullName
     $tmp = Join-Path $Data 'hd_tmp'  # ours: what a cancelled run left goes first
     Remove-Unpacked $tmp
@@ -93,12 +125,14 @@ function Import-Textures([double]$at) {
     $code = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'
     Remove-Unpacked $tmp
-    if ($code -eq 3) { Wrong-Input "This is not an HD texture pack for Dolphin: $($said -join ' ')." 'textures' }
+    if ($code -eq 3) { Wrong-Input "This HD texture pack cannot be used: $($said -join ' ')" 'textures' }
     if ($code) { Stop-Setup "The HD textures could not be converted: $($said -join ' ')" }
     Move-Item -LiteralPath $new -Destination $HdFile -Force
     Set-Content -LiteralPath $HdStamp -Value $key -Encoding utf8
     [Console]::Out.WriteLine($said -join ' ')
 }
+
+Test-Textures
 
 # --- already done? ---
 $haveFiles = (Test-Path -LiteralPath $Copied) -and (Test-Path -LiteralPath (Join-Path $Disc 'sys\main.dol'))
@@ -109,6 +143,7 @@ if ($haveFiles -and (Test-Path -LiteralPath $Exe) -and (Test-Path -LiteralPath $
     exit 0
 }
 Remove-Item -LiteralPath $Ready -ErrorAction SilentlyContinue
+if ($Textures -and -not (Test-Path -LiteralPath $HdFile)) { Test-Space (Get-Item -LiteralPath $Textures) }  # before the long part
 
 # --- the disc image: what can be said about it before anything is downloaded ---
 function Test-DiscId([string]$id) {
