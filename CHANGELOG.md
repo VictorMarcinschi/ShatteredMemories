@@ -1,5 +1,10 @@
 # Changes
 
+## 0.1.10
+
+- Textures no longer turn white after a long session. The renderer had room for 4,096 textures and never gave one back;
+  now those not seen for the longest time make room for new ones, which also keeps the video memory in use bounded.
+
 ## 0.1.9
 
 - The game's main menu has a third line, "Quit to Desktop", in the language of the game. It closes the PC menu too.

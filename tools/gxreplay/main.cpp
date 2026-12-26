@@ -287,6 +287,7 @@ int main(int argc, char** argv) {
   }
   bool render = true;
   int bench = 0, warm = 0;
+  std::vector<const char*> others;  // --with
   for (int i = 2; i < argc; ++i) {
     if (!std::strcmp(argv[i], "--list")) g_list = true;
     if (!std::strcmp(argv[i], "--detail")) g_list = g_detail = true;
@@ -307,6 +308,9 @@ int main(int argc, char** argv) {
     // renderer carries from frame to frame (the ray-traced AO point uses the previous frame's opaque
     // draw count) is as in the game's second and later frames.
     if (!std::strcmp(argv[i], "--warm") && i + 1 < argc) warm = std::atoi(argv[++i]);
+    // --with FILE (repeatable): the warm-up passes go through these captures in turn instead, so the
+    // renderer has been in other places before the pictured frame (texture eviction).
+    if (!std::strcmp(argv[i], "--with") && i + 1 < argc) others.push_back(argv[++i]);
   }
   g_png_base = argv[1];
   FILE* f = std::fopen(argv[1], "rb");
@@ -357,7 +361,15 @@ int main(int argc, char** argv) {
   std::vector<double> bench_ms;
   const bool flags[4] = {g_list, g_detail, g_dump_tex, g_dump_copies};
   for (int pass = 0; pass <= warm + bench; ++pass) {
-  if (pass) std::fseek(f, records_at, SEEK_SET), ended = false;  // again from the first record
+  if (!others.empty() && pass <= warm) {
+    const char* name = pass < warm ? others[size_t(pass) % others.size()] : argv[1];
+    std::fclose(f);
+    f = std::fopen(name, "rb");
+    if (!f) return std::fprintf(stderr, "cannot open %s\n", name), 2;
+    g_copied.clear();  // its memory is its own
+    blocks.clear();
+  }
+  if (pass || !others.empty()) std::fseek(f, records_at, SEEK_SET), ended = false;  // again from the first record
   if (pass != warm) {  // quietly: a warm-up pass before the pictured one, or a bench repeat after it
     g_bench_rep = pass > warm;
     g_list = g_detail = g_dump_tex = g_dump_copies = false;

@@ -144,6 +144,7 @@ struct State {
   bool cache_on = true, c_dirty = false, c_full = false;
   uint32_t c_built_tris = 0;     // triangles in the built structure (0: none to instance)
   size_t c_up_v = 0, c_up_i = 0; // vertices / indices already in the GPU buffers
+  bool c_forget = false;  // textures_dropped: clear what is kept at the next pass
   uint64_t frame_no = 0, last_pass_frame = 0, c_last_build = 0, c_last_evict = 0, n_cache_builds = 0;
   uint32_t rf_res = 1;         // reflections are traced at this many times the EFB (SHSM_RT_REFL_RES, default the internal resolution)
   float max_rough = 0.0f;      // roughest reflecting material of the pass
@@ -948,6 +949,7 @@ uint32_t scene_add(const HostVertex* verts, uint32_t nverts, const uint32_t* ind
 }
 
 void note_frame() { ++g.frame_no; }
+void textures_dropped() { g.c_forget = true; }
 
 namespace {
 void cache_clear() {
@@ -1000,7 +1002,8 @@ void cache_evict() {
 bool cache_update(bool first_pass, uint32_t world_slot, const float* m) {
   // No world pass for half a second (a loading screen, a menu): another place may follow, and
   // the texture table the kept attributes point into may change.
-  if (first_pass && g.frame_no - g.last_pass_frame > 30) cache_clear();
+  if (g.c_forget || (first_pass && g.frame_no - g.last_pass_frame > 30)) cache_clear();
+  g.c_forget = false;
   g.last_pass_frame = g.frame_no;
   for (const State::DrawRec& d : g.draws) {
     if (d.slot != world_slot) continue;

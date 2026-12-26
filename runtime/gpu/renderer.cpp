@@ -112,6 +112,8 @@ struct Texture {
   uint32_t w = 0, h = 0, levels = 1;
   uint64_t hash = 0;
   uint64_t checked = ~0ull;  // frame the content was last verified
+  uint64_t used = 0;         // Vk::xfb_copies when a draw last looked it up (evict_textures)
+  uint64_t bytes = 0;        // of its image, all levels
   // materials (gpu/materials.h): content key (hash, with the palette's for paletted formats),
   // level 0's measurements, and (survey only) its texels
   uint64_t mat_key = 0;
@@ -457,7 +459,14 @@ struct Vk {
   bool prompts_on = false;
   int prompt_dev = -1, prompt_side = 0;
   std::unordered_map<int, Texture> prompt_tex;
-  uint32_t next_desc = 0;
+  // Slots of the bindless texture table (alloc_desc / free_desc) and the eviction of idle textures.
+  uint32_t next_desc = 0;            // slots handed out at least once
+  std::vector<uint32_t> free_descs;  // given back by evicted textures
+  uint32_t desc_limit = kMaxTextures;  // SHSM_TEX_SLOTS=n: fewer, to test running out
+  bool evict = true;                   // SHSM_TEX_EVICT=0 off: textures stay for the whole run
+  uint64_t evict_idle = 300;           // SHSM_TEX_IDLE=n: frames without a use before a texture may go
+  bool evicting = false;
+  uint64_t tex_bytes = 0, n_evicted = 0;
   bool recording = false, rendering = false;
   bool xf_dirty = true;
   uint32_t xf_base = 0, bp_base = 0;
@@ -778,6 +787,60 @@ uint64_t hash64(const uint8_t* p, size_t n, uint64_t h = 0xCBF29CE484222325ull) 
   return h;
 }
 
+// Drops up to n textures no draw has used for `idle` frames, the longest idle first. At least two frames,
+// so the GPU is done with them: one frame at most is in flight (Vk::defer). Returns how many went.
+size_t drop_textures(uint64_t idle, size_t n) {
+  idle = std::max<uint64_t>(idle, 2);
+  std::vector<std::pair<uint64_t, uint64_t>> old;  // last use, key
+  for (const auto& [key, t] : v.textures)
+    if (t.used + idle <= v.xfb_copies) old.push_back({t.used, key});
+  n = std::min(n, old.size());
+  if (!n) return 0;
+  std::partial_sort(old.begin(), old.begin() + n, old.end());
+  for (size_t i = 0; i < n; ++i) {
+    auto it = v.textures.find(old[i].second);
+    for (const auto& d : it->second.desc) v.free_descs.push_back(d.second);
+    for (Texture*& t : v.map_tex)  // the lookup memos only answer for textures of this frame
+      if (t == &it->second) t = nullptr;
+    v.tex_bytes -= it->second.bytes;
+    destroy_image(it->second.im);
+    v.textures.erase(it);
+  }
+  v.n_evicted += n;
+  if (v.rt_on) rt::textures_dropped();  // kept level geometry names its textures by slot
+  return n;
+}
+
+// A free slot of the texture table, or 0xFFFF (the draw then samples nothing).
+uint32_t alloc_desc() {
+  // more new textures in one frame than slots were free
+  if (v.free_descs.empty() && v.next_desc >= v.desc_limit && v.evict) drop_textures(2, 64);
+  if (!v.free_descs.empty()) {
+    const uint32_t idx = v.free_descs.back();
+    v.free_descs.pop_back();
+    return idx;
+  }
+  if (v.next_desc < v.desc_limit) return v.next_desc++;
+  log_once(0x7E200000ull, LogLevel::Error, "renderer: out of texture descriptors (%u)", v.desc_limit);
+  return 0xFFFF;
+}
+uint32_t descs_used() { return v.next_desc - uint32_t(v.free_descs.size()); }
+
+// Once per frame, at the XFB copy: drops the textures that have been idle longest while the table or
+// video memory fills up. Textures are kept by address and contents of the palette, so places left behind
+// and animated palettes leave entries nothing asks for again; without this the table was full after half
+// an hour of play and every new texture stayed white. A few per frame, so that it costs no hitch.
+void evict_textures() {
+  if (!v.evict) return;
+  constexpr uint64_t kHighBytes = 1024ull << 20, kLowBytes = 768ull << 20;
+  const uint32_t used = descs_used();
+  if (used > v.desc_limit / 4 * 3 || v.tex_bytes > kHighBytes) v.evicting = true;
+  else if (used <= v.desc_limit / 2 && v.tex_bytes <= kLowBytes) v.evicting = false;
+  if (!v.evicting) return;
+  const bool tight = used > v.desc_limit / 8 * 7;
+  drop_textures(tight ? 2 : v.evict_idle, tight ? 64 : 16);
+}
+
 uint32_t tex_reg(uint32_t map, uint32_t base) { return map < 4 ? base + map : base + 0x20 + (map - 4); }
 
 void upload_texture(Texture& t, uint32_t fmt, const uint8_t* src, const uint8_t* tlut, uint32_t tlut_fmt) {
@@ -913,11 +976,8 @@ uint32_t prompt_desc(int kind, int dev, uint32_t mode0, uint32_t mode1) {
   const uint64_t skey = uint64_t(m0) | uint64_t(m1) << 24;
   auto d = t.desc.find(skey);
   if (d != t.desc.end()) return d->second | scale_bits;
-  if (v.next_desc >= kMaxTextures) {
-    log_once(0x7E200000ull, LogLevel::Error, "renderer: out of texture descriptors (%u)", kMaxTextures);
-    return 0xFFFF;
-  }
-  const uint32_t idx = v.next_desc++;
+  const uint32_t idx = alloc_desc();
+  if (idx == 0xFFFF) return 0xFFFF;
   VkDescriptorImageInfo ii{sampler(m0, m1, false), t.im.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   VkWriteDescriptorSet w2{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
   w2.dstSet = v.set;
@@ -1098,8 +1158,11 @@ uint32_t texture_for_map(uint32_t m) {
     t.levels = levels;
     t.im = make_image(w, h, levels, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                       VK_IMAGE_ASPECT_COLOR_BIT);
+    for (uint32_t l = 0; l < levels; ++l) t.bytes += uint64_t(std::max(1u, w >> l)) * std::max(1u, h >> l) * 4;
+    v.tex_bytes += t.bytes;
     ++v.stats.textures_created;
   }
+  t.used = v.xfb_copies;  // (the memo above only answers within a frame this has run in)
   if (t.checked != v.frame) {
     const uint64_t q0 = __rdtsc();
     uint64_t hh = hash64(src, bytes);
@@ -1133,11 +1196,8 @@ uint32_t texture_for_map(uint32_t m) {
   uint64_t skey = uint64_t(mode0 & 0xFFFFFF) | uint64_t(mode1 & 0xFFFFFF) << 24 | uint64_t(fx_s) << 48;
   auto d = t.desc.find(skey);
   if (d != t.desc.end()) return remember(&t, addr, bytes, d->second);
-  if (v.next_desc >= kMaxTextures) {
-    log_once(0x7E200000ull, LogLevel::Error, "renderer: out of texture descriptors (%u)", kMaxTextures);
-    return 0xFFFF;
-  }
-  uint32_t idx = v.next_desc++;
+  const uint32_t idx = alloc_desc();
+  if (idx == 0xFFFF) return 0xFFFF;
   VkDescriptorImageInfo ii{sampler(mode0, mode1, true, fx_s), t.im.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   VkWriteDescriptorSet w2{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
   w2.dstSet = v.set;
@@ -2485,11 +2545,8 @@ uint32_t copy_texture_desc(CopyTex& ct, uint32_t tfmt, uint32_t mode0, uint32_t 
   uint64_t skey = uint64_t(mode0 & 0xFFFFFF) | uint64_t(mode1 & 0xFFFFFF) << 24;
   auto it = d.desc.find(skey);
   if (it != d.desc.end()) return it->second | scale_bits;
-  if (v.next_desc >= kMaxTextures) {
-    log_once(0x7E200000ull, LogLevel::Error, "renderer: out of texture descriptors (%u)", kMaxTextures);
-    return 0xFFFF;
-  }
-  uint32_t idx = v.next_desc++;
+  const uint32_t idx = alloc_desc();
+  if (idx == 0xFFFF) return 0xFFFF;
   VkDescriptorImageInfo ii{sampler(mode0, mode1), d.im.view, VK_IMAGE_LAYOUT_GENERAL};
   VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
   w.dstSet = v.set;
@@ -3356,6 +3413,7 @@ void on_efb_copy(uint32_t c) {
   } else {
     resolve_all(kWaitXfb);
   }
+  evict_textures();
   log_once(0x7E900000ull | (dest >> 8), LogLevel::Info, "renderer: XFB copy %ux%u at (%u,%u) to 0x%08X", w, h, sx, sy, dest);
   if (slot >= 0) presenter_slot_publish(slot, w * S, h * S, dest);
   if (hires_shot) {
@@ -3425,6 +3483,8 @@ void on_efb_copy(uint32_t c) {
                          (unsigned long long)v.n_native_fallback);
       v.n_down = v.n_down_skip = v.n_hi_fused = v.n_hi_enc = v.n_hi_dec = v.n_hi_skip = v.n_native_fallback = 0;
     }
+    k += std::snprintf(buf + k, sizeof buf - k, " | texture slots %u of %u (%zu textures, %.0f MB, %llu dropped)", descs_used(),
+                       v.desc_limit, v.textures.size(), double(v.tex_bytes) / 1048576.0, (unsigned long long)v.n_evicted);
     if (v.n_depth_gpu) {
       k += std::snprintf(buf + k, sizeof buf - k, " | depth copies on the GPU %llu", (unsigned long long)v.n_depth_gpu);
       v.n_depth_gpu = 0;
@@ -3937,6 +3997,9 @@ bool renderer_init(std::string* err) {
   if (const char* e = std::getenv("SHSM_EFB_GPU_TEX")) v.gpu_tex = std::strcmp(e, "check") == 0 ? 2 : (*e == '0' ? 0 : 1);
   if (v.gpu_tex != 1) v.shadow_depth = false;  // the low byte only travels in the copies the GPU keeps
   if (const char* e = std::getenv("SHSM_TEX_MEMO")) v.tex_memo_on = *e != '0';
+  if (const char* e = std::getenv("SHSM_TEX_EVICT")) v.evict = *e != '0';
+  if (const char* e = std::getenv("SHSM_TEX_IDLE")) v.evict_idle = std::strtoull(e, nullptr, 10);
+  if (const char* e = std::getenv("SHSM_TEX_SLOTS")) v.desc_limit = std::clamp<uint32_t>(uint32_t(std::atoi(e)), 16, kMaxTextures);
   v.prompts_on = prompts::on();
   {
     VkDescriptorSetLayoutBinding cb[2] = {

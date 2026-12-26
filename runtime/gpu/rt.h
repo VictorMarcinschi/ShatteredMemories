@@ -102,6 +102,9 @@ uint32_t scene_add(const HostVertex* verts, uint32_t nverts, const uint32_t* ind
 uint32_t scene_triangles();
 // Once per frame (XFB copy), in runs with reflections: the kept level geometry ages by frames.
 void note_frame();
+// The renderer dropped textures and may give their slots to others: the kept level geometry, which
+// names textures by slot, is gathered again from the next world pass on.
+void textures_dropped();
 // Reflections: a draw of the pass reflects with this roughness (the filter passes run only when a
 // surface is rough enough to need them).
 void note_roughness(float rough);
