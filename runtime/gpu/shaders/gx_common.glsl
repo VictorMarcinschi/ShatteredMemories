@@ -3,15 +3,17 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_EXT_scalar_block_layout : require
 
-// XF snapshot: 0x1058 words (memory 0x000-0x0FFF, registers 0x1000-0x1057).
+// XF snapshot (renderer.cpp kXfParts): only the parts the shaders read, one after the other: position / texture
+// matrices 0x000-0x107, normal matrices 0x400-0x45F, post matrices 0x500-0x607, lights 0x600-0x67F, registers
+// 0x1000-0x1057. XF(address) finds the word; the matrix and light loops say which part they are in.
 layout(set = 0, binding = 0, std430) readonly buffer XfBlocks { uint xfw[]; };
-// BP snapshot: 0x100 BP words, then 8 konst words.
-layout(set = 0, binding = 1, std430) readonly buffer BpBlocks { uint bpw[]; };
+// BP snapshot of the draw: 0x100 BP words, then 8 konst words. A uniform buffer, bound at the snapshot's place: the
+// pixel shader reads it for every pixel, and from these the graphics card reads at almost no cost.
+layout(set = 1, binding = 0, std140) uniform BpBlock { uvec4 bpw[66]; };
 layout(set = 0, binding = 2) uniform sampler2D textures[];
 
 layout(push_constant, scalar) uniform Push {
   uint xf_base;      // word offset of this draw's XF snapshot
-  uint bp_base;      // word offset of this draw's BP snapshot
   uint flags;        // vertex components present (renderer.cpp kHas*)
   uint efb_w, efb_h;
   uint tex[8];       // per texture map: descriptor index (bits 0-15, 0xFFFF: none), image scale
@@ -42,7 +44,12 @@ const uint kSoftFx = 0x20000000u;
 // shadow map's. The low byte travels in blue, which the game's copy leaves out.
 const uint kShadowShift = 12u;
 
-uint XF(uint a) { return xfw[pc.xf_base + a]; }
+const uint kXfNrm = 0x108u, kXfPost = 0x168u, kXfLight = 0x270u, kXfRegs = 0x2F0u;
+uint xf_at(uint a) {
+  return a >= 0x1000u ? a - 0x1000u + kXfRegs : a >= 0x600u ? a - 0x600u + kXfLight : a >= 0x500u ? a - 0x500u + kXfPost
+         : a >= 0x400u ? a - 0x400u + kXfNrm : a;
+}
+uint XF(uint a) { return xfw[pc.xf_base + xf_at(a)]; }
 float XFf(uint a) { return uintBitsToFloat(XF(a)); }
-uint BP(uint r) { return bpw[pc.bp_base + r] & 0xFFFFFFu; }
-uint KONST(uint i) { return bpw[pc.bp_base + 0x100u + i]; }
+uint BP(uint r) { return bpw[r >> 2][r & 3u] & 0xFFFFFFu; }
+uint KONST(uint i) { return bpw[64u + (i >> 2)][i & 3u]; }

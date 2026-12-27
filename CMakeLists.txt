@@ -89,7 +89,7 @@ shsm_shader(SHSM_SHADER_HEADERS gx_uber_d_frag ${gx}.frag 1.3 DEFINES -DSHSM_DUA
 shsm_shader(SHSM_SHADER_HEADERS gx_uber_m_frag ${gx}.frag 1.3 DEFINES -DSHSM_GBUF -DSHSM_MAT ${gx_common})
 # the copy decoder with a palette: C4 / C8 lookups of EFB copies (SHSM_EFB_PAL=1)
 shsm_shader(SHSM_SHADER_HEADERS efb_decode_p_comp runtime/gpu/shaders/efb_decode.comp 1.3 DEFINES -DSHSM_PAL)
-foreach(name efb_encode efb_decode efb_tile efb_down efb_down_z efb_copy_hi efb_down_lin efb_encode_z
+foreach(name efb_encode efb_decode efb_tile efb_untile efb_down efb_down_z efb_copy_hi efb_down_lin efb_encode_z
              rt_ao_trace rt_ao_blur rt_ao_apply rt_refl_trace rt_refl_blur post_scale post_sharpen
              smaa_edges smaa_weights smaa_blend overlay_blend)
   shsm_shader(SHSM_SHADER_HEADERS ${name}_comp runtime/gpu/shaders/${name}.comp 1.3 DEPENDS runtime/gpu/shaders/rt_surface.glsl)
@@ -202,7 +202,7 @@ if(SHSM_GENERATED_SOURCES)
   # Guest code is always optimised (unoptimised it is far too slow to run); labels and
   # temporaries the generator emits unconditionally are not warnings.
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    target_compile_options(shsm_guest PRIVATE /O2 -Wno-unused-label -Wno-unused-variable -Wno-unused-but-set-variable)
+    target_compile_options(shsm_guest PRIVATE /O2 /GS- -Wno-unused-label -Wno-unused-variable -Wno-unused-but-set-variable)
   else()
     target_compile_options(shsm_guest PRIVATE /O2 /bigobj)
   endif()

@@ -25,7 +25,14 @@ layout(location = 11) out vec3 out_vp;
 layout(location = 12) out vec3 out_rest;  // ray-traced shadows: colour channel 0 without its local lights
 #endif
 
-vec4 xrow(uint a) { return vec4(XFf(a), XFf(a + 1u), XFf(a + 2u), XFf(a + 3u)); }
+// a row of a position / texture matrix, and of a post matrix (a from 0x500): places in the snapshot, not addresses
+vec4 row_at(uint i) {
+  i += pc.xf_base;
+  return uintBitsToFloat(uvec4(xfw[i], xfw[i + 1u], xfw[i + 2u], xfw[i + 3u]));
+}
+vec4 xrow(uint a) { return row_at(a); }
+vec4 prow(uint a) { return row_at(a - 0x500u + kXfPost); }
+float nf(uint a) { return uintBitsToFloat(xfw[pc.xf_base + a - 0x400u + kXfNrm]); }
 vec4 unpack_rgba(uint v) { return vec4((v >> 24) & 255u, (v >> 16) & 255u, (v >> 8) & 255u, v & 255u) / 255.0; }
 
 uint mtx_index(uint slot) {  // slot 0: position, 1-8: texture 0-7
@@ -116,8 +123,8 @@ void main() {
   vec4 p4 = vec4(in_pos, 1.0);
   vec3 P = vec3(dot(xrow(pm * 4u), p4), dot(xrow(pm * 4u + 4u), p4), dot(xrow(pm * 4u + 8u), p4));
   uint na = 0x400u + (pm & 31u) * 3u;
-  mat3 nm = transpose(mat3(XFf(na), XFf(na + 1u), XFf(na + 2u), XFf(na + 3u), XFf(na + 4u), XFf(na + 5u), XFf(na + 6u),
-                           XFf(na + 7u), XFf(na + 8u)));
+  mat3 nm = transpose(mat3(nf(na), nf(na + 1u), nf(na + 2u), nf(na + 3u), nf(na + 4u), nf(na + 5u), nf(na + 6u),
+                           nf(na + 7u), nf(na + 8u)));
   vec3 N = (pc.flags & kHasNormal) != 0u ? normalize(nm * in_nrm) : vec3(0.0, 0.0, 1.0);
   vec3 Bn = nm * in_bin, Tn = nm * in_tan;
 #ifdef SHSM_GBUF
@@ -190,7 +197,7 @@ void main() {
       if ((post & 0x100u) != 0u) r = normalize(r);
       uint pa = 0x500u + (post & 63u) * 4u;
       vec4 r4 = vec4(r, 1.0);
-      r = vec3(dot(xrow(pa), r4), dot(xrow(pa + 4u), r4), dot(xrow(pa + 8u), r4));
+      r = vec3(dot(prow(pa), r4), dot(prow(pa + 4u), r4), dot(prow(pa + 8u), r4));
     }
     out_tc[i] = r;
   }

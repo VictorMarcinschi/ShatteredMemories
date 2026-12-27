@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+- Faster: a heavy scene at 4K went from 65 to over 200 pictures a second
+  ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
+
 ## 0.1.13
 
 - HD textures: the set-up checks a pack before it does anything else. One for another game or console, or one of PNG files, is

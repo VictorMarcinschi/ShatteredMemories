@@ -132,6 +132,24 @@ void report(const std::vector<Sample>& samples, const std::string& out_path, dou
       std::fprintf(f, "    %6llu  %s\n", (unsigned long long)cc, ch.c_str());
     }
   }
+  // SHSM_PROFILE_UNDER=<part of a name>: what runs below that function (its nearest frame to the top of the stack).
+  if (const char* under = std::getenv("SHSM_PROFILE_UNDER")) {
+    std::unordered_map<std::string, uint64_t> below[3];
+    for (const Sample& s : samples)
+      for (int i = 0; i < s.n; ++i)
+        if (name(s.pc[i]).find(under) != std::string::npos) {
+          for (int d = 1; d <= 3; ++d) ++below[d - 1][i >= d ? name(s.pc[i - d]) : "(itself)"];
+          break;
+        }
+    for (int d = 0; d < 3; ++d) {
+      std::fprintf(f, "\n== %d below %s ==\n", d + 1, under);
+      k = 0;
+      for (auto& [n, c] : sorted(below[d])) {
+        if (++k > 25) break;
+        std::fprintf(f, "%6.2f %%  %7llu  %s\n", 100.0 * c / total, (unsigned long long)c, n.c_str());
+      }
+    }
+  }
   std::fclose(f);
   log_write(LogLevel::Info, "profiler: %zu samples written to %s", samples.size(), out_path.c_str());
 }
@@ -205,6 +223,7 @@ void start_on(HANDLE th, const char* out_path, const char* who_name, double at, 
     std::this_thread::sleep_for(std::chrono::duration<double>(start));
     std::vector<Sample> samples;
     samples.reserve(size_t(len * 1100));
+    uint32_t seed = 1;
     auto t1 = std::chrono::steady_clock::now();
     while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count() < len) {
       if (SuspendThread(th) != DWORD(-1)) {
@@ -216,7 +235,9 @@ void start_on(HANDLE th, const char* out_path, const char* who_name, double at, 
         samples.push_back(s);
       }
       LARGE_INTEGER due;
-      due.QuadPart = -10000;  // 1 ms, relative
+      // 0.6 to 1.4 ms: at an even 1 ms the samples kept meeting the 1 ms and 0.25 ms work of the clock thread.
+      seed = seed * 1664525u + 1013904223u;
+      due.QuadPart = -6000 - LONGLONG(seed >> 16) % 8000;
       SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
       WaitForSingleObject(timer, INFINITE);
     }

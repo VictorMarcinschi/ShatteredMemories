@@ -24,5 +24,8 @@ constexpr uint32_t kHasNormal = 1, kHasNbt = 2, kHasCol0 = 4, kHasCol1 = 8, kHas
 // Decodes d.count vertices of d (current CP state, guest memory through gx::hooks().mem) into
 // out; returns the flags.
 uint32_t load_vertices(const gx::Draw& d, std::vector<HostVertex>& out);
+// The same for a draw that follows the last one with nothing in the CP state changed (and the same VAT), straight to
+// `out`, which is only written, in order: it may be the graphics card's memory. False: not possible, nothing written.
+bool load_more_vertices(const gx::Draw& d, HostVertex* out);
 
 }  // namespace shsm::gpu

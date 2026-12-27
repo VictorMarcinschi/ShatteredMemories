@@ -1,0 +1,20 @@
+// An RGBA8 texture out of its bytes in guest memory order (4x4 blocks: 32 bytes of AR pairs, then 32 of GB pairs), as
+// texture_decode.cpp reads them. For textures that lie over EFB copies still on their way to guest memory
+// (renderer.cpp patched_texture).
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, rgba8) uniform writeonly image2D dst;
+layout(std430, binding = 1) readonly buffer In { uint words[]; };
+layout(push_constant) uniform P {
+  ivec4 a;  // w, h, blocks per row, offset in words
+} p;
+
+uint half_at(int i) { return (words[p.a.w + i / 2] >> ((i & 1) * 16)) & 0xFFFFu; }
+
+void main() {
+  ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+  if (t.x >= p.a.x || t.y >= p.a.y) return;
+  int block = (t.y / 4) * p.a.z + t.x / 4, i = (t.y & 3) * 4 + (t.x & 3);
+  uint ar = half_at(block * 32 + i), gb = half_at(block * 32 + 16 + i);
+  imageStore(dst, t, vec4(ar >> 8, gb & 255u, gb >> 8, ar & 255u) / 255.0);
+}

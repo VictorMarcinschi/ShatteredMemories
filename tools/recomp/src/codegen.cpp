@@ -2,7 +2,10 @@
 #include "codegen.h"
 
 #include <algorithm>
+#include <bitset>
+#include <cctype>
 #include <cstdarg>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -98,14 +101,18 @@ class FuncEmitter {
  public:
   FuncEmitter(const Analysis& an, const Function& f, std::string& out, CodegenStats& st, bool poll,
               std::string name = {})
-      : an_(an), f_(f), o_(out), st_(st), poll_(poll), name_(std::move(name)) {}
+      : an_(an), f_(f), out_(out), st_(st), poll_(poll), name_(std::move(name)) {}
 
   void emit() {
     collect_labels();
-    o_ += fmt("void %s(CPU& c) {\n  c.pc = 0x%08Xu;\n  SHSM_FN_ENTRY(c, 0x%08Xu);\n",
-              (name_.empty() ? fn_name(f_.start) : name_).c_str(), f_.start, f_.start);
+    const auto keep = [&](uint32_t pc, bool falls) {  // o_ holds one instruction
+      code_.push_back({});
+      code_.back().pc = pc;
+      code_.back().falls = falls;
+      code_.back().text.swap(o_);
+      o_.clear();
+    };
     for (uint32_t pc = f_.start; pc < f_.body_end; pc += 4) {
-      if (labels_.count(pc)) o_ += fmt("L_%08X:\n", pc);
       Insn in = an_.insn(pc);
       ++st_.instructions;
       pc_ = pc;
@@ -115,6 +122,7 @@ class FuncEmitter {
         ++st_.unsupported_relocs;
         o_ += fmt("#error relocation on an unsupported instruction form at 0x%08X\n", pc);
       }
+      keep(pc, !terminates(in));
     }
     // Code running past the body (no terminator) continues in the next function.
     Insn last = f_.body_end > f_.start ? an_.insn(f_.body_end - 4) : Insn{};
@@ -122,17 +130,19 @@ class FuncEmitter {
       ++st_.fallthroughs;
       auto next = an_.funcs.upper_bound(f_.start);
       if (next != an_.funcs.end() && next->first == f_.end)
-        o_ += fmt("  %s(c); return;  // falls through\n", fn_name(next->first).c_str());
+        o_ += fmt("  \1%s(c); return;  // falls through\n", fn_name(next->first).c_str());
       else
         o_ += fmt("  invalid_insn(c, 0x%08Xu, 0);  // runs off the end of the function\n", f_.end);
+      keep(f_.body_end, false);
     }
-    o_ += "}\n\n";
+    write_out();
   }
 
  private:
   const Analysis& an_;
   const Function& f_;
-  std::string& o_;
+  std::string& out_;
+  std::string o_;  // the instruction being emitted
   CodegenStats& st_;
   bool poll_;
   std::string name_;  // emitted name (default f_<addr>)
@@ -140,6 +150,247 @@ class FuncEmitter {
   std::map<uint32_t, const JumpTable*> tables_;
   uint32_t pc_ = 0;          // instruction being emitted
   bool reloc_used_ = false;  // its module relocation (if any) was folded into the emitted code
+
+  // ---- registers as local variables -----------------------------------------------------------
+  // Instructions are emitted against the CPU `c`. write_out() turns the register names into those of the local copy `l`
+  // (guest.h Regs) and decides, from what each instruction reads and writes, which registers are written back at a call
+  // or return (mark \1: those changed since) and which are read again after a call (mark \2) or at the start: those used
+  // before the next one. r1 is also written through at once: interrupts run on the game's stack. A helper that is not
+  // known here works on the CPU: everything is written back before it and read again after it.
+  using Set = std::bitset<80>;  // r0-31, f0-31, crf0-7, then:
+  enum : uint32_t { kF = 32, kCr = 64, kCtr = 72, kSo, kOv, kCa, kBc };
+  struct Item {
+    uint32_t pc = 0;
+    bool falls = true;     // can go on with the next one
+    std::string text;
+    Set use, def;          // def: certain to be written, whole
+    Set maydef;
+    bool flush = false, reload = false, sure = false;  // sure: no condition around the call
+    std::vector<size_t> to;  // where its gotos lead
+    Set dirty_in, live_in, live_out;
+  };
+  std::vector<Item> code_;
+
+  static std::string reg_name(uint32_t i) {
+    static const char* const x[] = {"ctr", "xer_so", "xer_ov", "xer_ca", "xer_bc"};
+    if (i < kF) return fmt("r[%u]", i);
+    if (i < kCr) return fmt("f[%u]", i - kF);
+    if (i < kCtr) return fmt("crf[%u]", i - kCr);
+    return x[i - kCtr];
+  }
+  static std::string flush_text(const Set& s) {
+    std::string t;
+    for (uint32_t i = 0; i < 80; ++i)
+      if (s[i] && i != 1) t += "c." + reg_name(i) + " = l." + reg_name(i) + "; ";
+    return t;
+  }
+  static std::string reload_text(const Set& s) {
+    std::string t;
+    for (uint32_t i = 0; i < 80; ++i)
+      if (s[i]) t += " l." + reg_name(i) + " = c." + reg_name(i) + ";";
+    return t;
+  }
+
+  // Rewrites one instruction for the local registers and notes what it uses. False: it holds something unknown.
+  static bool localise(Item& it) {
+    const std::string& t = it.text;
+    std::string out;
+    Set use, def, f0, f1;
+    const auto ident = [](char ch) { return std::isalnum(uint8_t(ch)) || ch == '_'; };
+    const auto starts = [&](size_t at, const char* w) { return t.compare(at, std::strlen(w), w) == 0; };
+    // The n-th argument of the call whose "(" is at `at`: a plain number.
+    const auto arg = [&](size_t at, int n) -> int {
+      for (; n > 0; ++at)
+        if (t[at] == ',') --n;
+      while (t[at] == ' ') ++at;
+      return std::isdigit(uint8_t(t[at])) ? std::atoi(t.c_str() + at) : -1;
+    };
+    static const std::set<std::string> on_cpu = {
+        "fcmp", "fctiw", "fpscr_changed", "mftb", "mfspr", "mtspr", "mtmsr", "sc", "dcbz", "dcbz_l", "icbi", "trap",
+        "SHSM_POLL", "SHSM_CALL", "SHSM_RET", "dispatch", "push_ret_if_dev", "invalid_insn", "unresolved_switch",
+        "rso_unresolved_import", "invalid_target", "rfi"};
+    static const std::set<std::string> memory = {"rd8", "rd16", "rd32", "rd64", "wr8", "wr16", "wr32", "wr64"};
+    for (size_t i = 0; i < t.size();) {
+      if (t[i] == '"') {  // a string literal
+        const size_t e = t.find('"', i + 1);
+        out += t.substr(i, e + 1 - i);
+        i = e + 1;
+        continue;
+      }
+      if (!ident(t[i])) {
+        out += t[i++];
+        continue;
+      }
+      size_t e = i;
+      while (e < t.size() && ident(t[e])) ++e;
+      const std::string w = t.substr(i, e - i);
+      if (w == "c" && e < t.size() && t[e] == '.') {  // a register of the CPU
+        size_t q = e + 1;
+        while (q < t.size() && ident(t[q])) ++q;
+        const std::string field = t.substr(e + 1, q - e - 1);
+        int id = -1, half = -1;
+        if (field == "r" || field == "f" || field == "crf") {
+          if (t[q] != '[' || !std::isdigit(uint8_t(t[q + 1]))) return false;
+          id = std::atoi(t.c_str() + q + 1) + (field == "f" ? kF : field == "crf" ? kCr : 0);
+          q = t.find(']', q) + 1;
+          if (field == "f") {
+            if (starts(q, ".ps0")) half = 0;
+            else if (starts(q, ".ps1")) half = 1;
+            else return false;
+            q += 4;
+          }
+        } else if (field == "ctr") id = kCtr;
+        else if (field == "xer_so") id = kSo;
+        else if (field == "xer_ov") id = kOv;
+        else if (field == "xer_ca") id = kCa;
+        else if (field == "xer_bc") id = kBc;
+        if (id < 0) {  // lr, gqr, fpscr, msr ... stay where they are
+          out += t.substr(i, q - i);
+          i = q;
+          continue;
+        }
+        const std::string name = "l" + t.substr(e, q - e);
+        size_t z = q;
+        while (z < t.size() && t[z] == ' ') ++z;
+        const bool plain = t[z] == '=' && t[z + 1] != '=';
+        const bool both = z + 1 < t.size() && t[z + 1] == '=' && std::strchr("+-|&", t[z]);
+        if (plain || both) (half == 0 ? f0 : half == 1 ? f1 : def).set(size_t(id));
+        if (!plain) use.set(size_t(id));
+        out += name;
+        if (id == 1 && plain) out += " = c.r[1]";
+        else if (id == 1 && both) return false;
+        i = q;
+        continue;
+      }
+      // A helper called with the CPU?
+      size_t q = e;
+      if (q < t.size() && t[q] == '<') {
+        const size_t g = t.find('>', q);
+        if (g != std::string::npos && g + 1 < t.size() && t[g + 1] == '(') q = g + 1;
+      }
+      if (q + 2 < t.size() && t[q] == '(' && t[q + 1] == 'c' && (t[q + 2] == ',' || t[q + 2] == ')')) {
+        const std::string call = t.substr(i, q - i);
+        const char* first = nullptr;
+        if (memory.count(w)) {
+          first = "(c, m";
+        } else if (w == "psq_load" || w == "psq_store") {
+          const int f = arg(q, 1);
+          if (f < 0) return false;
+          (w == "psq_load" ? def : use).set(size_t(kF + f));
+          first = "(c, l, m";
+        } else if (w == "ps_arith" || w == "ps_mul" || w == "ps_madd") {
+          for (int n = 1; n <= (w == "ps_madd" ? 4 : 3); ++n) {
+            const int f = arg(q, n);
+            if (f < 0) return false;
+            (n == 1 ? def : use).set(size_t(kF + f));
+          }
+          first = "(l";
+        } else if (w == "cmp_s" || w == "cmp_u") {
+          def.set(size_t(kCr + arg(q, 1)));
+          use.set(kSo);
+          first = "(l";
+        } else if (w == "rc0") {
+          def.set(kCr);
+          use.set(kSo);
+          first = "(l";
+        } else if (w == "crbit" || w == "set_crbit") {
+          const size_t f = size_t(kCr + arg(q, 1) / 4);
+          use.set(f);
+          if (w == "set_crbit") def.set(f);
+          first = "(l";
+        } else if (w == "addc" || w == "sraw") {
+          def.set(kCa);
+          first = "(l";
+        } else if (w == "set_ov" || w == "divw" || w == "divwu") {
+          use.set(kSo), use.set(kOv);
+          def.set(kSo), def.set(kOv);
+          first = "(l";
+        } else if (on_cpu.count(w) || (w.size() == 10 && w[0] == 'f' && w[1] == '_')) {
+          first = "(c";
+        } else {
+          return false;
+        }
+        out += call + first;
+        i = q + 2;
+        continue;
+      }
+      out += w;
+      i = e;
+    }
+    it.maydef = def | f0 | f1;
+    it.def = def | (f0 & f1);
+    it.use = use | (f0 ^ f1);  // half a register written: the other half stays
+    it.text = std::move(out);
+    return true;
+  }
+
+  void write_out() {
+    std::map<uint32_t, size_t> at;
+    for (size_t i = 0; i < code_.size(); ++i) at.emplace(code_[i].pc, i);
+    for (Item& it : code_) {
+      for (size_t p; (p = it.text.find("if (true) ")) != std::string::npos;) it.text.erase(p, 10);
+      if (!localise(it)) {
+        it.text = "  { \1" + it.text + "  \2 }\n";
+        it.use.reset(), it.def.reset(), it.maydef.reset();
+        it.sure = true;
+      } else {
+        it.sure = it.text.find("if (") == std::string::npos && it.text.find("switch (") == std::string::npos;
+        if (!it.sure) it.use |= it.maydef, it.def.reset();
+      }
+      it.flush = it.text.find('\1') != std::string::npos;
+      it.reload = it.text.find('\2') != std::string::npos;
+      for (size_t p = 0; (p = it.text.find("goto L_", p)) != std::string::npos; p += 7)
+        it.to.push_back(at.at(uint32_t(std::strtoul(it.text.c_str() + p + 7, nullptr, 16))));
+    }
+    // Changed since the last write-back, on some way here.
+    for (bool again = true; again;) {
+      again = false;
+      for (size_t i = 0; i < code_.size(); ++i) {
+        const Item& it = code_[i];
+        Set d = it.reload && it.sure ? Set{} : it.dirty_in | it.maydef;
+        d.reset(1);
+        const auto into = [&](size_t j) {
+          if ((d & ~code_[j].dirty_in).any()) {
+            code_[j].dirty_in |= d;
+            if (j <= i) again = true;
+          }
+        };
+        if (it.falls && i + 1 < code_.size()) into(i + 1);
+        for (size_t j : it.to) into(j);
+      }
+    }
+    // Needed before the next read from the CPU; writing back needs what it writes.
+    for (bool again = true; again;) {
+      again = false;
+      for (size_t i = code_.size(); i-- > 0;) {
+        Item& it = code_[i];
+        Set o;
+        if (it.falls && i + 1 < code_.size()) o |= code_[i + 1].live_in;
+        for (size_t j : it.to) o |= code_[j].live_in;
+        Set in = it.reload && it.sure ? Set{} : o & ~it.def;
+        in |= it.use;
+        if (it.flush) in |= it.dirty_in;
+        it.live_out = o;
+        if (in != it.live_in) {
+          it.live_in = in;
+          again = true;
+        }
+      }
+    }
+    out_ += fmt("void %s(CPU& c) {\n  c.pc = 0x%08Xu;\n  SHSM_FN_ENTRY(c, 0x%08Xu);\n  SHSM_LOCALS;\n",
+                (name_.empty() ? fn_name(f_.start) : name_).c_str(), f_.start, f_.start);
+    if (!code_.empty() && code_[0].live_in.any()) out_ += " " + reload_text(code_[0].live_in) + "\n";
+    for (const Item& it : code_) {
+      if (labels_.count(it.pc)) out_ += fmt("L_%08X:\n", it.pc);
+      // An instruction writes its registers before its own condition (bc with CTR) but never before its own write-back.
+      for (char ch : it.text) {
+        if (ch == '\1') out_ += flush_text(it.dirty_in | (it.sure ? Set{} : it.maydef));
+        else if (ch == '\2') out_ += reload_text(it.live_out);
+        else out_ += ch;
+      }
+    }
+    out_ += "}\n\n";
+  }
 
   bool inside(uint32_t t) const { return t >= f_.start && t < f_.body_end; }
   // A branch target outside a module's own sections is a DOL function (resolved by the .sel):
@@ -254,9 +505,9 @@ class FuncEmitter {
     }
     if (is_start(t)) {
       ++st_.tail_calls;
-      return fmt("{ %s(c); return; }", fn_name(t).c_str());
+      return fmt("{ \1%s(c); return; }", fn_name(t).c_str());
     }
-    return fmt("{ dispatch(c, 0x%08Xu); return; }", t);  // not a known start: loud at run time
+    return fmt("{ \1dispatch(c, 0x%08Xu); return; }", t);  // not a known start: loud at run time
   }
 
   void emit_branch(const Insn& in, uint32_t pc) {
@@ -266,7 +517,7 @@ class FuncEmitter {
         if (in.lk() && unresolved(t)) {
           o_ += "  " + unresolved_stop(*unresolved(t)) + "\n";
         } else if (in.lk()) {
-          o_ += fmt("  c.lr = 0x%08Xu; SHSM_CALL(c, 0x%08Xu, %s);\n", pc + 4, pc + 4,
+          o_ += fmt("  c.lr = 0x%08Xu; \1SHSM_CALL(c, 0x%08Xu, %s);\2\n", pc + 4, pc + 4,
                     is_start(t) ? fn_name(t).c_str() : "/*not a start*/ invalid_target");
         } else {
           o_ += "  " + jump_to(t, pc) + "\n";
@@ -279,7 +530,7 @@ class FuncEmitter {
         if (in.lk() && unresolved(t)) {
           o_ += fmt("  if (%s) { %s }\n", c.empty() ? "true" : c.c_str(), unresolved_stop(*unresolved(t)).c_str());
         } else if (in.lk()) {
-          o_ += fmt("  if (%s) { c.lr = 0x%08Xu; SHSM_CALL(c, 0x%08Xu, %s); }\n", c.empty() ? "true" : c.c_str(),
+          o_ += fmt("  if (%s) { c.lr = 0x%08Xu; \1SHSM_CALL(c, 0x%08Xu, %s);\2 }\n", c.empty() ? "true" : c.c_str(),
                     pc + 4, pc + 4, fn_name(t).c_str());
         } else if (c.empty()) {
           o_ += "  " + jump_to(t, pc) + "\n";
@@ -292,12 +543,12 @@ class FuncEmitter {
         std::string c = cond(in);
         if (in.lk()) {
           ++st_.indirect_calls;
-          o_ += fmt("  if (%s) { uint32_t t = c.lr; c.lr = 0x%08Xu; push_ret_if_dev(c, 0x%08Xu); dispatch(c, t); }\n",
+          o_ += fmt("  if (%s) { uint32_t t = c.lr; c.lr = 0x%08Xu; push_ret_if_dev(c, 0x%08Xu); \1dispatch(c, t);\2 }\n",
                     c.empty() ? "true" : c.c_str(), pc + 4, pc + 4);
         } else if (c.empty()) {
-          o_ += fmt("  SHSM_RET(c, 0x%08Xu);\n", pc);
+          o_ += fmt("  \1SHSM_RET(c, 0x%08Xu);\n", pc);
         } else {
-          o_ += fmt("  if (%s) SHSM_RET(c, 0x%08Xu);\n", c.c_str(), pc);
+          o_ += fmt("  if (%s) { \1SHSM_RET(c, 0x%08Xu); }\n", c.c_str(), pc);
         }
         return;
       }
@@ -306,7 +557,7 @@ class FuncEmitter {
         auto tb = tables_.find(pc);
         if (in.lk()) {
           ++st_.indirect_calls;
-          o_ += fmt("  if (%s) { c.lr = 0x%08Xu; push_ret_if_dev(c, 0x%08Xu); dispatch(c, c.ctr); }\n",
+          o_ += fmt("  if (%s) { c.lr = 0x%08Xu; push_ret_if_dev(c, 0x%08Xu); \1dispatch(c, c.ctr);\2 }\n",
                     c.empty() ? "true" : c.c_str(), pc + 4, pc + 4);
         } else if (tb != tables_.end()) {
           ++st_.switch_tables;
@@ -323,7 +574,7 @@ class FuncEmitter {
           o_ += fmt("    default: unresolved_switch(c, 0x%08Xu, c.ctr);\n  }\n", pc);
         } else {
           ++st_.indirect_jumps;
-          o_ += fmt("  if (%s) { dispatch(c, c.ctr); return; }\n", c.empty() ? "true" : c.c_str());
+          o_ += fmt("  if (%s) { \1dispatch(c, c.ctr); return; }\n", c.empty() ? "true" : c.c_str());
         }
         return;
       }
@@ -351,11 +602,11 @@ class FuncEmitter {
   // Single-precision scalar result: rounded, written to both slots (Broadway with HID2[PSE]).
   void fs_result(const Insn& in, const std::string& expr) {
     o_ += fmt("  { double t = round_single(%s); c.f[%u].ps0 = t; c.f[%u].ps1 = t; }\n", expr.c_str(), in.rD(), in.rD());
-    if (in.rc()) o_ += "  fpscr_cr1(c);\n";
+    if (in.rc()) o_ += "  c.crf[1] = uint8_t(c.fpscr >> 28);\n";
   }
   void fd_result(const Insn& in, const std::string& expr) {
     o_ += fmt("  c.f[%u].ps0 = %s;\n", in.rD(), expr.c_str());
-    if (in.rc()) o_ += "  fpscr_cr1(c);\n";
+    if (in.rc()) o_ += "  c.crf[1] = uint8_t(c.fpscr >> 28);\n";
   }
   // Paired-single result: both lanes computed from the inputs before either is written.
   void ps_result(const Insn& in, const std::string& e0, const std::string& e1, bool round = true) {
@@ -365,12 +616,19 @@ class FuncEmitter {
     else
       o_ += fmt("  { double t0 = %s, t1 = %s; c.f[%u].ps0 = t0; c.f[%u].ps1 = t1; }\n", e0.c_str(), e1.c_str(),
                 in.rD(), in.rD());
-    if (in.rc()) o_ += "  fpscr_cr1(c);\n";
+    if (in.rc()) o_ += "  c.crf[1] = uint8_t(c.fpscr >> 28);\n";
   }
 
   void emit_insn(const Insn& in, uint32_t pc) {
     const uint32_t D = in.rD(), A = in.rA(), B = in.rB(), C = in.rC();
     auto line = [&](const std::string& s) { o_ += "  " + s + "\n"; };
+    // Loads and stores: "@" marks where the kind of address goes. The stack (r1) and the small data areas (r2, r13) hold
+    // no hardware registers, so those accesses need no test for one (guest.h kRam).
+    const bool ram = A == 1 || A == 2 || A == 13;
+    auto mem = [&](std::string s) {
+      for (size_t at; (at = s.find('@')) != std::string::npos;) s.replace(at, 1, ram ? "<true>" : "");
+      line(s);
+    };
     switch (in.op) {
       case Op::Invalid: line(fmt("invalid_insn(c, 0x%08Xu, 0x%08Xu);", pc, in.w)); return;
       case Op::b: case Op::bc: case Op::bclr: case Op::bcctr: emit_branch(in, pc); return;
@@ -468,85 +726,90 @@ class FuncEmitter {
       case Op::srawi: line(fmt("c.r[%u] = sraw(c, c.r[%u], %u);", A, D, B)); rc(in, R(A)); return;
 
       // ---- loads / stores ----
-      case Op::lwz: line(fmt("c.r[%u] = rd32(c, %s);", D, ea_d(in).c_str())); return;
-      case Op::lhz: line(fmt("c.r[%u] = rd16(c, %s);", D, ea_d(in).c_str())); return;
-      case Op::lha: line(fmt("c.r[%u] = uint32_t(int32_t(int16_t(rd16(c, %s))));", D, ea_d(in).c_str())); return;
-      case Op::lbz: line(fmt("c.r[%u] = rd8(c, %s);", D, ea_d(in).c_str())); return;
-      case Op::stw: line(fmt("wr32(c, %s, c.r[%u]);", ea_d(in).c_str(), D)); return;
-      case Op::sth: line(fmt("wr16(c, %s, uint16_t(c.r[%u]));", ea_d(in).c_str(), D)); return;
-      case Op::stb: line(fmt("wr8(c, %s, uint8_t(c.r[%u]));", ea_d(in).c_str(), D)); return;
+      case Op::lwz: mem(fmt("c.r[%u] = rd32@(c, %s);", D, ea_d(in).c_str())); return;
+      case Op::lhz: mem(fmt("c.r[%u] = rd16@(c, %s);", D, ea_d(in).c_str())); return;
+      case Op::lha: mem(fmt("c.r[%u] = uint32_t(int32_t(int16_t(rd16@(c, %s))));", D, ea_d(in).c_str())); return;
+      case Op::lbz: mem(fmt("c.r[%u] = rd8@(c, %s);", D, ea_d(in).c_str())); return;
+      case Op::stw: mem(fmt("wr32@(c, %s, c.r[%u]);", ea_d(in).c_str(), D)); return;
+      case Op::sth: mem(fmt("wr16@(c, %s, uint16_t(c.r[%u]));", ea_d(in).c_str(), D)); return;
+      case Op::stb: mem(fmt("wr8@(c, %s, uint8_t(c.r[%u]));", ea_d(in).c_str(), D)); return;
       case Op::lwzu: case Op::lhzu: case Op::lhau: case Op::lbzu: {
-        const char* ld = in.op == Op::lwzu ? "rd32(c, ea)" : in.op == Op::lbzu ? "rd8(c, ea)"
-                       : in.op == Op::lhzu ? "rd16(c, ea)" : "uint32_t(int32_t(int16_t(rd16(c, ea))))";
-        line(fmt("{ uint32_t ea = c.r[%u] + %s; c.r[%u] = %s; c.r[%u] = ea; }", A, simm(in).c_str(), D, ld, A));
+        const char* ld = in.op == Op::lwzu ? "rd32@(c, ea)" : in.op == Op::lbzu ? "rd8@(c, ea)"
+                       : in.op == Op::lhzu ? "rd16@(c, ea)" : "uint32_t(int32_t(int16_t(rd16@(c, ea))))";
+        mem(fmt("{ uint32_t ea = c.r[%u] + %s; c.r[%u] = %s; c.r[%u] = ea; }", A, simm(in).c_str(), D, ld, A));
         return;
       }
       case Op::stwu: case Op::sthu: case Op::stbu: {
-        const char* st = in.op == Op::stwu ? "wr32(c, ea, v)" : in.op == Op::sthu ? "wr16(c, ea, uint16_t(v))" : "wr8(c, ea, uint8_t(v))";
-        line(fmt("{ uint32_t ea = c.r[%u] + %s, v = c.r[%u]; %s; c.r[%u] = ea; }", A, simm(in).c_str(), D, st, A));
+        const char* st = in.op == Op::stwu ? "wr32@(c, ea, v)" : in.op == Op::sthu ? "wr16@(c, ea, uint16_t(v))" : "wr8@(c, ea, uint8_t(v))";
+        mem(fmt("{ uint32_t ea = c.r[%u] + %s, v = c.r[%u]; %s; c.r[%u] = ea; }", A, simm(in).c_str(), D, st, A));
         return;
       }
-      case Op::lwzx: line(fmt("c.r[%u] = rd32(c, %s);", D, ea_x(in).c_str())); return;
-      case Op::lhzx: line(fmt("c.r[%u] = rd16(c, %s);", D, ea_x(in).c_str())); return;
-      case Op::lhax: line(fmt("c.r[%u] = uint32_t(int32_t(int16_t(rd16(c, %s))));", D, ea_x(in).c_str())); return;
-      case Op::lbzx: line(fmt("c.r[%u] = rd8(c, %s);", D, ea_x(in).c_str())); return;
-      case Op::lwbrx: line(fmt("c.r[%u] = bswap32(rd32(c, %s));", D, ea_x(in).c_str())); return;
-      case Op::lhbrx: line(fmt("c.r[%u] = bswap16(rd16(c, %s));", D, ea_x(in).c_str())); return;
-      case Op::stwx: line(fmt("wr32(c, %s, c.r[%u]);", ea_x(in).c_str(), D)); return;
-      case Op::sthx: line(fmt("wr16(c, %s, uint16_t(c.r[%u]));", ea_x(in).c_str(), D)); return;
-      case Op::stbx: line(fmt("wr8(c, %s, uint8_t(c.r[%u]));", ea_x(in).c_str(), D)); return;
-      case Op::stwbrx: line(fmt("wr32(c, %s, bswap32(c.r[%u]));", ea_x(in).c_str(), D)); return;
-      case Op::sthbrx: line(fmt("wr16(c, %s, bswap16(uint16_t(c.r[%u])));", ea_x(in).c_str(), D)); return;
+      case Op::lwzx: mem(fmt("c.r[%u] = rd32@(c, %s);", D, ea_x(in).c_str())); return;
+      case Op::lhzx: mem(fmt("c.r[%u] = rd16@(c, %s);", D, ea_x(in).c_str())); return;
+      case Op::lhax: mem(fmt("c.r[%u] = uint32_t(int32_t(int16_t(rd16@(c, %s))));", D, ea_x(in).c_str())); return;
+      case Op::lbzx: mem(fmt("c.r[%u] = rd8@(c, %s);", D, ea_x(in).c_str())); return;
+      case Op::lwbrx: mem(fmt("c.r[%u] = bswap32(rd32@(c, %s));", D, ea_x(in).c_str())); return;
+      case Op::lhbrx: mem(fmt("c.r[%u] = bswap16(rd16@(c, %s));", D, ea_x(in).c_str())); return;
+      case Op::stwx: mem(fmt("wr32@(c, %s, c.r[%u]);", ea_x(in).c_str(), D)); return;
+      case Op::sthx: mem(fmt("wr16@(c, %s, uint16_t(c.r[%u]));", ea_x(in).c_str(), D)); return;
+      case Op::stbx: mem(fmt("wr8@(c, %s, uint8_t(c.r[%u]));", ea_x(in).c_str(), D)); return;
+      case Op::stwbrx: mem(fmt("wr32@(c, %s, bswap32(c.r[%u]));", ea_x(in).c_str(), D)); return;
+      case Op::sthbrx: mem(fmt("wr16@(c, %s, bswap16(uint16_t(c.r[%u])));", ea_x(in).c_str(), D)); return;
       case Op::lwzux: case Op::lhzux: case Op::lhaux: case Op::lbzux: {
-        const char* ld = in.op == Op::lwzux ? "rd32(c, ea)" : in.op == Op::lbzux ? "rd8(c, ea)"
-                       : in.op == Op::lhzux ? "rd16(c, ea)" : "uint32_t(int32_t(int16_t(rd16(c, ea))))";
-        line(fmt("{ uint32_t ea = c.r[%u] + c.r[%u]; c.r[%u] = %s; c.r[%u] = ea; }", A, B, D, ld, A));
+        const char* ld = in.op == Op::lwzux ? "rd32@(c, ea)" : in.op == Op::lbzux ? "rd8@(c, ea)"
+                       : in.op == Op::lhzux ? "rd16@(c, ea)" : "uint32_t(int32_t(int16_t(rd16@(c, ea))))";
+        mem(fmt("{ uint32_t ea = c.r[%u] + c.r[%u]; c.r[%u] = %s; c.r[%u] = ea; }", A, B, D, ld, A));
         return;
       }
       case Op::stwux: case Op::sthux: case Op::stbux: {
-        const char* st = in.op == Op::stwux ? "wr32(c, ea, v)" : in.op == Op::sthux ? "wr16(c, ea, uint16_t(v))" : "wr8(c, ea, uint8_t(v))";
-        line(fmt("{ uint32_t ea = c.r[%u] + c.r[%u], v = c.r[%u]; %s; c.r[%u] = ea; }", A, B, D, st, A));
+        const char* st = in.op == Op::stwux ? "wr32@(c, ea, v)" : in.op == Op::sthux ? "wr16@(c, ea, uint16_t(v))" : "wr8@(c, ea, uint8_t(v))";
+        mem(fmt("{ uint32_t ea = c.r[%u] + c.r[%u], v = c.r[%u]; %s; c.r[%u] = ea; }", A, B, D, st, A));
         return;
       }
-      case Op::lmw: line(fmt("{ uint32_t ea = %s; for (uint32_t i = %u; i < 32; ++i, ea += 4) c.r[i] = rd32(c, ea); }", ea_d(in).c_str(), D)); return;
-      case Op::stmw: line(fmt("{ uint32_t ea = %s; for (uint32_t i = %u; i < 32; ++i, ea += 4) wr32(c, ea, c.r[i]); }", ea_d(in).c_str(), D)); return;
-      case Op::lswi: line(fmt("lswi(c, %u, %s, %u);", D, A ? R(A).c_str() : "0u", B ? B : 32)); return;
-      case Op::stswi: line(fmt("stswi(c, %u, %s, %u);", D, A ? R(A).c_str() : "0u", B ? B : 32)); return;
-      case Op::lswx: line(fmt("lswi(c, %u, %s, c.xer_bc);", D, ea_x(in).c_str())); return;
-      case Op::stswx: line(fmt("stswi(c, %u, %s, c.xer_bc);", D, ea_x(in).c_str())); return;
-      case Op::lwarx: line(fmt("{ uint32_t ea = %s; c.reserve = true; c.reserve_addr = ea; c.r[%u] = rd32(c, ea); }", ea_x(in).c_str(), D)); return;
+      case Op::lmw: case Op::stmw: {
+        std::string t = fmt("{ uint32_t ea = %s;", ea_d(in).c_str());
+        for (uint32_t i = D; i < 32; ++i)
+          t += in.op == Op::lmw ? fmt(" c.r[%u] = rd32@(c, ea + %uu);", i, 4 * (i - D)) : fmt(" wr32@(c, ea + %uu, c.r[%u]);", 4 * (i - D), i);
+        mem(t + " }");
+        return;
+      }
+      case Op::lswi: mem(fmt("lswi(c, %u, %s, %u);", D, A ? R(A).c_str() : "0u", B ? B : 32)); return;
+      case Op::stswi: mem(fmt("stswi(c, %u, %s, %u);", D, A ? R(A).c_str() : "0u", B ? B : 32)); return;
+      case Op::lswx: mem(fmt("lswi(c, %u, %s, c.xer_bc);", D, ea_x(in).c_str())); return;
+      case Op::stswx: mem(fmt("stswi(c, %u, %s, c.xer_bc);", D, ea_x(in).c_str())); return;
+      case Op::lwarx: mem(fmt("{ uint32_t ea = %s; c.reserve = true; c.reserve_addr = ea; c.r[%u] = rd32@(c, ea); }", ea_x(in).c_str(), D)); return;
       case Op::stwcx_:
-        line(fmt("{ uint32_t ea = %s; if (c.reserve && c.reserve_addr == ea) { wr32(c, ea, c.r[%u]); c.crf[0] = uint8_t(2 | c.xer_so); } else c.crf[0] = c.xer_so; c.reserve = false; }", ea_x(in).c_str(), D));
+        mem(fmt("{ uint32_t ea = %s; if (c.reserve && c.reserve_addr == ea) { wr32@(c, ea, c.r[%u]); c.crf[0] = uint8_t(2 | c.xer_so); } else c.crf[0] = c.xer_so; c.reserve = false; }", ea_x(in).c_str(), D));
         return;
 
       // ---- floating-point loads / stores ----
-      case Op::lfs: line(fmt("{ double v = lfs_value(rd32(c, %s)); c.f[%u].ps0 = v; c.f[%u].ps1 = v; }", ea_d(in).c_str(), D, D)); return;
-      case Op::lfsx: line(fmt("{ double v = lfs_value(rd32(c, %s)); c.f[%u].ps0 = v; c.f[%u].ps1 = v; }", ea_x(in).c_str(), D, D)); return;
-      case Op::lfsu: line(fmt("{ uint32_t ea = c.r[%u] + %s; double v = lfs_value(rd32(c, ea)); c.f[%u].ps0 = v; c.f[%u].ps1 = v; c.r[%u] = ea; }", A, simm(in).c_str(), D, D, A)); return;
-      case Op::lfsux: line(fmt("{ uint32_t ea = c.r[%u] + c.r[%u]; double v = lfs_value(rd32(c, ea)); c.f[%u].ps0 = v; c.f[%u].ps1 = v; c.r[%u] = ea; }", A, B, D, D, A)); return;
-      case Op::lfd: line(fmt("c.f[%u].ps0 = bitsd(rd64(c, %s));", D, ea_d(in).c_str())); return;
-      case Op::lfdx: line(fmt("c.f[%u].ps0 = bitsd(rd64(c, %s));", D, ea_x(in).c_str())); return;
-      case Op::lfdu: line(fmt("{ uint32_t ea = c.r[%u] + %s; c.f[%u].ps0 = bitsd(rd64(c, ea)); c.r[%u] = ea; }", A, simm(in).c_str(), D, A)); return;
-      case Op::lfdux: line(fmt("{ uint32_t ea = c.r[%u] + c.r[%u]; c.f[%u].ps0 = bitsd(rd64(c, ea)); c.r[%u] = ea; }", A, B, D, A)); return;
-      case Op::stfs: line(fmt("wr32(c, %s, stfs_value(c.f[%u].ps0));", ea_d(in).c_str(), D)); return;
-      case Op::stfsx: line(fmt("wr32(c, %s, stfs_value(c.f[%u].ps0));", ea_x(in).c_str(), D)); return;
-      case Op::stfsu: line(fmt("{ uint32_t ea = c.r[%u] + %s; wr32(c, ea, stfs_value(c.f[%u].ps0)); c.r[%u] = ea; }", A, simm(in).c_str(), D, A)); return;
-      case Op::stfsux: line(fmt("{ uint32_t ea = c.r[%u] + c.r[%u]; wr32(c, ea, stfs_value(c.f[%u].ps0)); c.r[%u] = ea; }", A, B, D, A)); return;
-      case Op::stfd: line(fmt("wr64(c, %s, dbits(c.f[%u].ps0));", ea_d(in).c_str(), D)); return;
-      case Op::stfdx: line(fmt("wr64(c, %s, dbits(c.f[%u].ps0));", ea_x(in).c_str(), D)); return;
-      case Op::stfdu: line(fmt("{ uint32_t ea = c.r[%u] + %s; wr64(c, ea, dbits(c.f[%u].ps0)); c.r[%u] = ea; }", A, simm(in).c_str(), D, A)); return;
-      case Op::stfdux: line(fmt("{ uint32_t ea = c.r[%u] + c.r[%u]; wr64(c, ea, dbits(c.f[%u].ps0)); c.r[%u] = ea; }", A, B, D, A)); return;
-      case Op::stfiwx: line(fmt("wr32(c, %s, uint32_t(dbits(c.f[%u].ps0)));", ea_x(in).c_str(), D)); return;
+      case Op::lfs: mem(fmt("{ double v = lfs_value(rd32@(c, %s)); c.f[%u].ps0 = v; c.f[%u].ps1 = v; }", ea_d(in).c_str(), D, D)); return;
+      case Op::lfsx: mem(fmt("{ double v = lfs_value(rd32@(c, %s)); c.f[%u].ps0 = v; c.f[%u].ps1 = v; }", ea_x(in).c_str(), D, D)); return;
+      case Op::lfsu: mem(fmt("{ uint32_t ea = c.r[%u] + %s; double v = lfs_value(rd32@(c, ea)); c.f[%u].ps0 = v; c.f[%u].ps1 = v; c.r[%u] = ea; }", A, simm(in).c_str(), D, D, A)); return;
+      case Op::lfsux: mem(fmt("{ uint32_t ea = c.r[%u] + c.r[%u]; double v = lfs_value(rd32@(c, ea)); c.f[%u].ps0 = v; c.f[%u].ps1 = v; c.r[%u] = ea; }", A, B, D, D, A)); return;
+      case Op::lfd: mem(fmt("c.f[%u].ps0 = bitsd(rd64@(c, %s));", D, ea_d(in).c_str())); return;
+      case Op::lfdx: mem(fmt("c.f[%u].ps0 = bitsd(rd64@(c, %s));", D, ea_x(in).c_str())); return;
+      case Op::lfdu: mem(fmt("{ uint32_t ea = c.r[%u] + %s; c.f[%u].ps0 = bitsd(rd64@(c, ea)); c.r[%u] = ea; }", A, simm(in).c_str(), D, A)); return;
+      case Op::lfdux: mem(fmt("{ uint32_t ea = c.r[%u] + c.r[%u]; c.f[%u].ps0 = bitsd(rd64@(c, ea)); c.r[%u] = ea; }", A, B, D, A)); return;
+      case Op::stfs: mem(fmt("wr32@(c, %s, stfs_value(c.f[%u].ps0));", ea_d(in).c_str(), D)); return;
+      case Op::stfsx: mem(fmt("wr32@(c, %s, stfs_value(c.f[%u].ps0));", ea_x(in).c_str(), D)); return;
+      case Op::stfsu: mem(fmt("{ uint32_t ea = c.r[%u] + %s; wr32@(c, ea, stfs_value(c.f[%u].ps0)); c.r[%u] = ea; }", A, simm(in).c_str(), D, A)); return;
+      case Op::stfsux: mem(fmt("{ uint32_t ea = c.r[%u] + c.r[%u]; wr32@(c, ea, stfs_value(c.f[%u].ps0)); c.r[%u] = ea; }", A, B, D, A)); return;
+      case Op::stfd: mem(fmt("wr64@(c, %s, dbits(c.f[%u].ps0));", ea_d(in).c_str(), D)); return;
+      case Op::stfdx: mem(fmt("wr64@(c, %s, dbits(c.f[%u].ps0));", ea_x(in).c_str(), D)); return;
+      case Op::stfdu: mem(fmt("{ uint32_t ea = c.r[%u] + %s; wr64@(c, ea, dbits(c.f[%u].ps0)); c.r[%u] = ea; }", A, simm(in).c_str(), D, A)); return;
+      case Op::stfdux: mem(fmt("{ uint32_t ea = c.r[%u] + c.r[%u]; wr64@(c, ea, dbits(c.f[%u].ps0)); c.r[%u] = ea; }", A, B, D, A)); return;
+      case Op::stfiwx: mem(fmt("wr32@(c, %s, uint32_t(dbits(c.f[%u].ps0)));", ea_x(in).c_str(), D)); return;
 
       // ---- paired-single loads / stores ----
-      case Op::psq_l: line(fmt("psq_load(c, %u, %s, %u, %u);", D, A ? fmt("c.r[%u] + 0x%08Xu", A, uint32_t(in.ps_d())).c_str() : fmt("0x%08Xu", uint32_t(in.ps_d())).c_str(), in.ps_w(), in.ps_i())); return;
-      case Op::psq_st: line(fmt("psq_store(c, %u, %s, %u, %u);", D, A ? fmt("c.r[%u] + 0x%08Xu", A, uint32_t(in.ps_d())).c_str() : fmt("0x%08Xu", uint32_t(in.ps_d())).c_str(), in.ps_w(), in.ps_i())); return;
-      case Op::psq_lu: line(fmt("{ uint32_t ea = c.r[%u] + 0x%08Xu; psq_load(c, %u, ea, %u, %u); c.r[%u] = ea; }", A, uint32_t(in.ps_d()), D, in.ps_w(), in.ps_i(), A)); return;
-      case Op::psq_stu: line(fmt("{ uint32_t ea = c.r[%u] + 0x%08Xu; psq_store(c, %u, ea, %u, %u); c.r[%u] = ea; }", A, uint32_t(in.ps_d()), D, in.ps_w(), in.ps_i(), A)); return;
-      case Op::psq_lx: line(fmt("psq_load(c, %u, %s, %u, %u);", D, ea_x(in).c_str(), in.psx_w(), in.psx_i())); return;
-      case Op::psq_stx: line(fmt("psq_store(c, %u, %s, %u, %u);", D, ea_x(in).c_str(), in.psx_w(), in.psx_i())); return;
-      case Op::psq_lux: line(fmt("{ uint32_t ea = c.r[%u] + c.r[%u]; psq_load(c, %u, ea, %u, %u); c.r[%u] = ea; }", A, B, D, in.psx_w(), in.psx_i(), A)); return;
-      case Op::psq_stux: line(fmt("{ uint32_t ea = c.r[%u] + c.r[%u]; psq_store(c, %u, ea, %u, %u); c.r[%u] = ea; }", A, B, D, in.psx_w(), in.psx_i(), A)); return;
+      case Op::psq_l: mem(fmt("psq_load@(c, %u, %s, %u, %u);", D, A ? fmt("c.r[%u] + 0x%08Xu", A, uint32_t(in.ps_d())).c_str() : fmt("0x%08Xu", uint32_t(in.ps_d())).c_str(), in.ps_w(), in.ps_i())); return;
+      case Op::psq_st: mem(fmt("psq_store@(c, %u, %s, %u, %u);", D, A ? fmt("c.r[%u] + 0x%08Xu", A, uint32_t(in.ps_d())).c_str() : fmt("0x%08Xu", uint32_t(in.ps_d())).c_str(), in.ps_w(), in.ps_i())); return;
+      case Op::psq_lu: mem(fmt("{ uint32_t ea = c.r[%u] + 0x%08Xu; psq_load@(c, %u, ea, %u, %u); c.r[%u] = ea; }", A, uint32_t(in.ps_d()), D, in.ps_w(), in.ps_i(), A)); return;
+      case Op::psq_stu: mem(fmt("{ uint32_t ea = c.r[%u] + 0x%08Xu; psq_store@(c, %u, ea, %u, %u); c.r[%u] = ea; }", A, uint32_t(in.ps_d()), D, in.ps_w(), in.ps_i(), A)); return;
+      case Op::psq_lx: mem(fmt("psq_load@(c, %u, %s, %u, %u);", D, ea_x(in).c_str(), in.psx_w(), in.psx_i())); return;
+      case Op::psq_stx: mem(fmt("psq_store@(c, %u, %s, %u, %u);", D, ea_x(in).c_str(), in.psx_w(), in.psx_i())); return;
+      case Op::psq_lux: mem(fmt("{ uint32_t ea = c.r[%u] + c.r[%u]; psq_load@(c, %u, ea, %u, %u); c.r[%u] = ea; }", A, B, D, in.psx_w(), in.psx_i(), A)); return;
+      case Op::psq_stux: mem(fmt("{ uint32_t ea = c.r[%u] + c.r[%u]; psq_store@(c, %u, ea, %u, %u); c.r[%u] = ea; }", A, B, D, in.psx_w(), in.psx_i(), A)); return;
 
       // ---- floating point arithmetic: single (both slots), double (ps0) ----
       // NaN results follow PowerPC rules (fixnan / fneg_result: operand priority frA, frB, frC).
@@ -560,7 +823,7 @@ class FuncEmitter {
       case Op::fnmsubs: fs_result(in, madd(F0(A), F0(C), F0(B), true, true, true)); return;
       case Op::fres:
         o_ += fmt("  { double t = fres_estimate(c.f[%u].ps0); c.f[%u].ps0 = t; c.f[%u].ps1 = t; }\n", B, D, D);
-        if (in.rc()) line("fpscr_cr1(c);");
+        if (in.rc()) line("c.crf[1] = uint8_t(c.fpscr >> 28);");
         return;
       case Op::fadd: fd_result(in, nan2(F0(A) + " + " + F0(B), F0(A), F0(B))); return;
       case Op::fsub: fd_result(in, nan2(F0(A) + " - " + F0(B), F0(A), F0(B))); return;
@@ -587,17 +850,17 @@ class FuncEmitter {
         for (int i = 0; i < 8; ++i)
           if (fm & (0x80u >> i)) m |= 0xF0000000u >> (4 * i);
         line(fmt("c.fpscr = (c.fpscr & 0x%08Xu) | (uint32_t(dbits(c.f[%u].ps0)) & 0x%08Xu); fpscr_changed(c);", ~m, B, m));
-        if (in.rc()) line("fpscr_cr1(c);");
+        if (in.rc()) line("c.crf[1] = uint8_t(c.fpscr >> 28);");
         return;
       }
       case Op::mtfsfi: {
         uint32_t sh = 28 - 4 * in.crfD();
         line(fmt("c.fpscr = (c.fpscr & 0x%08Xu) | (0x%Xu << %u); fpscr_changed(c);", ~(0xFu << sh), in.bits(16, 19), sh));
-        if (in.rc()) line("fpscr_cr1(c);");
+        if (in.rc()) line("c.crf[1] = uint8_t(c.fpscr >> 28);");
         return;
       }
-      case Op::mtfsb0: line(fmt("c.fpscr &= ~0x%08Xu; fpscr_changed(c);", 0x80000000u >> D)); if (in.rc()) line("fpscr_cr1(c);"); return;
-      case Op::mtfsb1: line(fmt("c.fpscr |= 0x%08Xu; fpscr_changed(c);", 0x80000000u >> D)); if (in.rc()) line("fpscr_cr1(c);"); return;
+      case Op::mtfsb0: line(fmt("c.fpscr &= ~0x%08Xu; fpscr_changed(c);", 0x80000000u >> D)); if (in.rc()) line("c.crf[1] = uint8_t(c.fpscr >> 28);"); return;
+      case Op::mtfsb1: line(fmt("c.fpscr |= 0x%08Xu; fpscr_changed(c);", 0x80000000u >> D)); if (in.rc()) line("c.crf[1] = uint8_t(c.fpscr >> 28);"); return;
       case Op::mcrfs: {
         uint32_t sh = 28 - 4 * in.crfS();
         // Exception bits of the copied field are cleared (FX, OX, UX, ZX, XX, VX*); FEX / VX are summaries.
@@ -606,18 +869,18 @@ class FuncEmitter {
       }
 
       // ---- paired singles ----
-      case Op::ps_add: ps_result(in, nan2(F0(A) + " + " + F0(B), F0(A), F0(B)), nan2(F1(A) + " + " + F1(B), F1(A), F1(B))); return;
-      case Op::ps_sub: ps_result(in, nan2(F0(A) + " - " + F0(B), F0(A), F0(B)), nan2(F1(A) + " - " + F1(B), F1(A), F1(B))); return;
-      case Op::ps_mul: ps_result(in, nan2(F0(A) + " * force25(" + F0(C) + ")", F0(A), F0(C)), nan2(F1(A) + " * force25(" + F1(C) + ")", F1(A), F1(C))); return;
-      case Op::ps_div: ps_result(in, nan2(F0(A) + " / " + F0(B), F0(A), F0(B)), nan2(F1(A) + " / " + F1(B), F1(A), F1(B))); return;
-      case Op::ps_madd: ps_result(in, madd(F0(A), F0(C), F0(B), true, false, false), madd(F1(A), F1(C), F1(B), true, false, false)); return;
-      case Op::ps_msub: ps_result(in, madd(F0(A), F0(C), F0(B), true, true, false), madd(F1(A), F1(C), F1(B), true, true, false)); return;
-      case Op::ps_nmadd: ps_result(in, madd(F0(A), F0(C), F0(B), true, false, true), madd(F1(A), F1(C), F1(B), true, false, true)); return;
-      case Op::ps_nmsub: ps_result(in, madd(F0(A), F0(C), F0(B), true, true, true), madd(F1(A), F1(C), F1(B), true, true, true)); return;
-      case Op::ps_muls0: ps_result(in, nan2(F0(A) + " * force25(" + F0(C) + ")", F0(A), F0(C)), nan2(F1(A) + " * force25(" + F0(C) + ")", F1(A), F0(C))); return;
-      case Op::ps_muls1: ps_result(in, nan2(F0(A) + " * force25(" + F1(C) + ")", F0(A), F1(C)), nan2(F1(A) + " * force25(" + F1(C) + ")", F1(A), F1(C))); return;
-      case Op::ps_madds0: ps_result(in, madd(F0(A), F0(C), F0(B), true, false, false), madd(F1(A), F0(C), F1(B), true, false, false)); return;
-      case Op::ps_madds1: ps_result(in, madd(F0(A), F1(C), F0(B), true, false, false), madd(F1(A), F1(C), F1(B), true, false, false)); return;
+      case Op::ps_add: line(fmt("ps_arith<0>(c, %u, %u, %u);", D, A, B)); if (in.rc()) line("c.crf[1] = uint8_t(c.fpscr >> 28);"); return;
+      case Op::ps_sub: line(fmt("ps_arith<1>(c, %u, %u, %u);", D, A, B)); if (in.rc()) line("c.crf[1] = uint8_t(c.fpscr >> 28);"); return;
+      case Op::ps_mul: line(fmt("ps_mul<0>(c, %u, %u, %u);", D, A, C)); if (in.rc()) line("c.crf[1] = uint8_t(c.fpscr >> 28);"); return;
+      case Op::ps_div: line(fmt("ps_arith<2>(c, %u, %u, %u);", D, A, B)); if (in.rc()) line("c.crf[1] = uint8_t(c.fpscr >> 28);"); return;
+      case Op::ps_madd: line(fmt("ps_madd<0, false, false>(c, %u, %u, %u, %u);", D, A, C, B)); if (in.rc()) line("c.crf[1] = uint8_t(c.fpscr >> 28);"); return;
+      case Op::ps_msub: line(fmt("ps_madd<0, true, false>(c, %u, %u, %u, %u);", D, A, C, B)); if (in.rc()) line("c.crf[1] = uint8_t(c.fpscr >> 28);"); return;
+      case Op::ps_nmadd: line(fmt("ps_madd<0, false, true>(c, %u, %u, %u, %u);", D, A, C, B)); if (in.rc()) line("c.crf[1] = uint8_t(c.fpscr >> 28);"); return;
+      case Op::ps_nmsub: line(fmt("ps_madd<0, true, true>(c, %u, %u, %u, %u);", D, A, C, B)); if (in.rc()) line("c.crf[1] = uint8_t(c.fpscr >> 28);"); return;
+      case Op::ps_muls0: line(fmt("ps_mul<1>(c, %u, %u, %u);", D, A, C)); if (in.rc()) line("c.crf[1] = uint8_t(c.fpscr >> 28);"); return;
+      case Op::ps_muls1: line(fmt("ps_mul<2>(c, %u, %u, %u);", D, A, C)); if (in.rc()) line("c.crf[1] = uint8_t(c.fpscr >> 28);"); return;
+      case Op::ps_madds0: line(fmt("ps_madd<1, false, false>(c, %u, %u, %u, %u);", D, A, C, B)); if (in.rc()) line("c.crf[1] = uint8_t(c.fpscr >> 28);"); return;
+      case Op::ps_madds1: line(fmt("ps_madd<2, false, false>(c, %u, %u, %u, %u);", D, A, C, B)); if (in.rc()) line("c.crf[1] = uint8_t(c.fpscr >> 28);"); return;
       case Op::ps_sum0: ps_result(in, nan2(F0(A) + " + " + F1(B), F0(A), F1(B)), "round_single(" + F1(C) + ")"); return;
       case Op::ps_sum1: ps_result(in, "round_single(" + F0(C) + ")", nan2(F0(A) + " + " + F1(B), F0(A), F1(B))); return;
       case Op::ps_sel: ps_result(in, "(" + F0(A) + " >= 0.0 ? " + F0(C) + " : " + F0(B) + ")", "(" + F1(A) + " >= 0.0 ? " + F1(C) + " : " + F1(B) + ")", false); return;
@@ -679,7 +942,7 @@ class FuncEmitter {
       case Op::mfsrin: line(fmt("c.r[%u] = mfspr(c, 0x10000u | (c.r[%u] >> 28));", D, B)); return;
       case Op::mtsrin: line(fmt("mtspr(c, 0x10000u | (c.r[%u] >> 28), c.r[%u]);", B, D)); return;
       case Op::sc: line(fmt("sc(c, 0x%08Xu);", pc)); return;
-      case Op::rfi: line(fmt("rfi(c, 0x%08Xu); SHSM_RET(c, 0x%08Xu);", pc, pc)); return;  // runtime checks SRR0 == LR
+      case Op::rfi: line(fmt("\1rfi(c, 0x%08Xu); SHSM_RET(c, 0x%08Xu);", pc, pc)); return;  // runtime checks SRR0 == LR
       case Op::twi: case Op::tw: {
         uint32_t to = D;
         std::string b = in.op == Op::twi ? fmt("0x%08Xu", uint32_t(in.simm())) : R(B);

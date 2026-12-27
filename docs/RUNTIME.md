@@ -21,7 +21,7 @@ A reply to a thread now waits until that thread has gone to sleep or has run on 
 ## Failure reports
 
 A crash writes the game function and address, the registers, the call chain and all threads to the log
-(`userdata\logs`). The exit code is then 3.
+(`userdata\logs`). The exit code is then 3. The registers are those of the function's last call or interrupt check.
 
 ## Developer switches
 
@@ -40,6 +40,9 @@ Environment variables. `SHSM_PC_DEFAULTS=0` leaves out the PC's defaults and the
 | `SHSM_REMOTE_SLEEP=<minutes>` | tests: the game switches an idle remote off again |
 | `SHSM_MEMENTOS=1` | tests: the box in the pause menu holds every memento |
 | `SHSM_PROFILE=1` | time by function, next to the log |
+| `SHSM_PROFILE_UNDER=<part of a name>` | also what runs below that function |
+| `SHSM_GPU_SPLIT=1`, `2` | the graphics card's time by kind of work, every 100 pictures |
+| `SHSM_MERGE=0`, `SHSM_NEAR_RINGS=0`, `SHSM_COPY_PATCH=0`, `SHSM_SKIP_TOKENS=0` | switch off a saving ([PERFORMANCE.md](PERFORMANCE.md)) |
 | `SHSM_VK_VALIDATION=1` | Vulkan's own checks |
 
 `shsm_game.exe --selftest speaker | input | controls | settings | prompts | threads` tests one part and quits.

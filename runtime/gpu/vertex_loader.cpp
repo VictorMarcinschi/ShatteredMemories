@@ -5,11 +5,13 @@
 //
 // Two loaders with the same output. The plan loader (default) turns the vertex format (VCD + the
 // draw's VAT) into a list of steps once, each with a decoder specialised for its component format
-// and count, and resolves the arrays' base pointers once per draw. The generic loader decodes every
+// and count that does one attribute of all the draw's vertices, and resolves the arrays' base pointers once per draw. The generic loader decodes every
 // component through a switch and calls the guest-memory hook per indexed attribute; it was ~25 % of
 // the CP thread in the opening cinematic (profile spin-new-cp). SHSM_VTX_PLAN=0 uses the generic
 // loader, SHSM_VTX_PLAN=check runs both and logs the first draws whose bytes differ.
 #include "gpu/vertex_loader.h"
+
+#include <immintrin.h>
 
 #include <cstddef>
 #include <cstdlib>
@@ -23,7 +25,7 @@ namespace {
 inline uint16_t be16(const uint8_t* p) { return uint16_t(p[0] << 8 | p[1]); }
 inline uint32_t be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 
-const uint32_t kCompSize[8] = {1, 1, 2, 2, 4, 0, 0, 0};
+constexpr uint32_t kCompSize[8] = {1, 1, 2, 2, 4, 0, 0, 0};
 const uint32_t kColSize[8] = {2, 3, 4, 2, 3, 4, 0, 0};
 
 inline float comp(const uint8_t* p, uint32_t fmt, float scale) {
@@ -186,34 +188,69 @@ uint32_t load_generic(const gx::Draw& d, std::vector<HostVertex>& out) {
 }
 
 // ---- plan loader ---------------------------------------------------------------------------------
-using Decoder = void (*)(const uint8_t* s, float scale, uint8_t* dst);
+// One attribute of `n` vertices: `s` is its place in the first vertex, `size` the bytes of a vertex; indexed ones read
+// arr + index * stride. The draws are small (8 vertices on average), so this is a call per attribute, not per vertex.
+struct Source {
+  const uint8_t* s;
+  uint32_t size;
+  const uint8_t* arr;
+  uint32_t stride;
+};
+using Decoder = void (*)(const Source& src, float scale, uint8_t* dst, uint32_t n);
 
 template <uint32_t FMT, uint32_t N>
-void dec_float(const uint8_t* s, float scale, uint8_t* dst) {
-  constexpr uint32_t cs = FMT < 8 ? (FMT == 0 || FMT == 1 ? 1 : FMT == 2 || FMT == 3 ? 2 : FMT == 4 ? 4 : 0) : 0;
-  float o[N];
-  for (uint32_t k = 0; k < N; ++k) o[k] = comp(s + k * cs, FMT, scale);
-  std::memcpy(dst, o, sizeof o);
-}
-
+struct Floats {
+  static void one(const uint8_t* s, float scale, uint8_t* dst) {
+    if constexpr (FMT == 4 && (N == 2 || N == 3)) {  // big-endian floats: turned in one go
+      __m128i x = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(s));
+      const __m128i turn = _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+      _mm_storel_epi64(reinterpret_cast<__m128i*>(dst), _mm_shuffle_epi8(x, turn));
+      if constexpr (N == 3) {
+        const uint32_t z = be32(s + 8);
+        std::memcpy(dst + 8, &z, 4);
+      }
+    } else {
+      constexpr uint32_t cs = FMT < 8 ? kCompSize[FMT] : 0;
+      float o[N];
+      for (uint32_t k = 0; k < N; ++k) o[k] = comp(s + k * cs, FMT, scale);
+      std::memcpy(dst, o, sizeof o);
+    }
+  }
+};
 template <uint32_t CF>
-void dec_color(const uint8_t* s, float, uint8_t* dst) {
-  const uint32_t c = color(s, CF);
-  std::memcpy(dst, &c, 4);
-}
+struct Colour {
+  static void one(const uint8_t* s, float, uint8_t* dst) {
+    const uint32_t c = color(s, CF);
+    std::memcpy(dst, &c, 4);
+  }
+};
 
+template <class D, uint32_t TYPE>  // 1 direct, 2 index8, 3 index16
+void column(const Source& src, float scale, uint8_t* dst, uint32_t n) {
+  const uint8_t* s = src.s;
+  const uint8_t* const arr = src.arr;
+  const uint32_t size = src.size, stride = src.stride;
+  for (uint32_t v = 0; v < n; ++v, s += size, dst += sizeof(HostVertex)) {
+    if constexpr (TYPE == 1) D::one(s, scale, dst);
+    else D::one(arr + (TYPE == 2 ? uint32_t(s[0]) : uint32_t(be16(s))) * stride, scale, dst);
+  }
+}
+template <class D>
+Decoder by_type(uint32_t type) {
+  return type == 1 ? &column<D, 1> : type == 2 ? &column<D, 2> : &column<D, 3>;
+}
 template <uint32_t N, uint32_t... F>
-Decoder float_decoder(uint32_t fmt, std::integer_sequence<uint32_t, F...>) {
-  static const Decoder t[] = {&dec_float<F, N>...};
+Decoder float_decoder(uint32_t fmt, uint32_t type, std::integer_sequence<uint32_t, F...>) {
+  const Decoder t[] = {by_type<Floats<F, N>>(type)...};
   return t[fmt & 7];
 }
 template <uint32_t N>
-Decoder float_decoder(uint32_t fmt) {
-  return float_decoder<N>(fmt, std::make_integer_sequence<uint32_t, 8>{});
+Decoder float_decoder(uint32_t fmt, uint32_t type) {
+  return float_decoder<N>(fmt, type, std::make_integer_sequence<uint32_t, 8>{});
 }
 template <uint32_t... F>
-Decoder color_decoder(uint32_t fmt, std::integer_sequence<uint32_t, F...>) {
-  static const Decoder t[] = {&dec_color<F>...};
+Decoder color_decoder(uint32_t fmt, uint32_t type, std::integer_sequence<uint32_t, F...>) {
+  const Decoder t[] = {by_type<Colour<F>>(type)...};
   return t[fmt & 7];
 }
 
@@ -221,9 +258,9 @@ struct Step {
   Decoder dec;
   float scale;
   uint16_t dst;     // byte offset in HostVertex
+  uint16_t src;     // byte offset in the game's vertex
   uint8_t type;     // 1 direct, 2 index8, 3 index16
   uint8_t array;
-  uint8_t direct;   // bytes in the vertex when direct
 };
 
 struct Plan {
@@ -232,6 +269,7 @@ struct Plan {
   uint32_t mi_mask = 0;  // matrix index bytes present (CP 0x50 bits 0-8)
   uint32_t arrays = 0;   // arrays read by index
   uint32_t n = 0;
+  uint32_t size = 0;     // bytes of a vertex in the command stream
   Step steps[16];
   HostVertex tmpl;       // defaults: zeros, colours white, absent matrix indices 0xFF
 };
@@ -245,37 +283,39 @@ Plan build_plan(const gx::GxState& g, uint32_t vat) {
   pl.tmpl.col0 = pl.tmpl.col1 = 0xFFFFFFFFu;
   pl.tmpl.mtx[0] = pl.tmpl.mtx[1] = 0xFFFFFFFFu;
   pl.tmpl.mtx[2] = 0xFF;
+  for (uint32_t m = pl.mi_mask; m; m &= m - 1) ++pl.size;
   auto add = [&](const Attr& a, Decoder dec, float scale, size_t dst, uint32_t direct) {
     Step& s = pl.steps[pl.n++];
-    s = {dec, scale, uint16_t(dst), uint8_t(a.type), uint8_t(a.array), uint8_t(direct)};
+    s = {dec, scale, uint16_t(dst), uint16_t(pl.size), uint8_t(a.type), uint8_t(a.array)};
+    pl.size += a.type == 1 ? direct : a.type == 2 ? 1 : 2;
     if (a.type >= 2) pl.arrays |= 1u << a.array;
   };
   if (f.pos.type) {
     const uint32_t cs = kCompSize[f.pfmt];
-    add(f.pos, f.pcnt == 3 ? float_decoder<3>(f.pfmt) : float_decoder<2>(f.pfmt), f.pscale, offsetof(HostVertex, pos),
+    add(f.pos, f.pcnt == 3 ? float_decoder<3>(f.pfmt, f.pos.type) : float_decoder<2>(f.pfmt, f.pos.type), f.pscale, offsetof(HostVertex, pos),
         f.pcnt * cs);
   }
   if (f.nrm.type) {
     const uint32_t one = 3 * kCompSize[f.nfmt];
     if (f.nbt && f.idx3 && f.nrm.type >= 2) {
-      add(f.nrm, float_decoder<3>(f.nfmt), f.nscale, offsetof(HostVertex, nrm), one);
-      add(f.nrm, float_decoder<3>(f.nfmt), f.nscale, offsetof(HostVertex, bin), one);
-      add(f.nrm, float_decoder<3>(f.nfmt), f.nscale, offsetof(HostVertex, tan), one);
+      add(f.nrm, float_decoder<3>(f.nfmt, f.nrm.type), f.nscale, offsetof(HostVertex, nrm), one);
+      add(f.nrm, float_decoder<3>(f.nfmt, f.nrm.type), f.nscale, offsetof(HostVertex, bin), one);
+      add(f.nrm, float_decoder<3>(f.nfmt, f.nrm.type), f.nscale, offsetof(HostVertex, tan), one);
     } else if (f.nbt) {  // nrm, bin, tan are contiguous in HostVertex
-      add(f.nrm, float_decoder<9>(f.nfmt), f.nscale, offsetof(HostVertex, nrm), 3 * one);
+      add(f.nrm, float_decoder<9>(f.nfmt, f.nrm.type), f.nscale, offsetof(HostVertex, nrm), 3 * one);
     } else {
-      add(f.nrm, float_decoder<3>(f.nfmt), f.nscale, offsetof(HostVertex, nrm), one);
+      add(f.nrm, float_decoder<3>(f.nfmt, f.nrm.type), f.nscale, offsetof(HostVertex, nrm), one);
     }
   }
   for (uint32_t c = 0; c < 2; ++c)
     if (f.col[c].type)
-      add(f.col[c], color_decoder(f.cfmt[c], std::make_integer_sequence<uint32_t, 8>{}), 0.0f,
+      add(f.col[c], color_decoder(f.cfmt[c], f.col[c].type, std::make_integer_sequence<uint32_t, 8>{}), 0.0f,
           c ? offsetof(HostVertex, col1) : offsetof(HostVertex, col0), kColSize[f.cfmt[c]]);
   for (uint32_t i = 0; i < 8; ++i) {
     if (!f.tex[i].type) continue;
     const uint32_t cs = kCompSize[f.tfmt[i]], n = f.tst[i] ? 2 : 1;
     const float scale = f.tfmt[i] == 4 ? 1.0f : 1.0f / float(1u << f.tshift[i]);
-    add(f.tex[i], n == 2 ? float_decoder<2>(f.tfmt[i]) : float_decoder<1>(f.tfmt[i]), scale,
+    add(f.tex[i], n == 2 ? float_decoder<2>(f.tfmt[i], f.tex[i].type) : float_decoder<1>(f.tfmt[i], f.tex[i].type), scale,
         offsetof(HostVertex, tc) + 8 * i, n * cs);
   }
   return pl;
@@ -283,7 +323,58 @@ Plan build_plan(const gx::GxState& g, uint32_t vat) {
 
 Plan g_plans[64];  // the renderer's thread only (CP thread, or the GPU thread with SHSM_GPU_THREAD=1)
 
-uint32_t load_plan(const gx::Draw& d, std::vector<HostVertex>& out) {
+// The last draw's plan with its arrays (base pointer and stride), for the draws that follow with the same state.
+struct Arrays {
+  const Plan* plan = nullptr;
+  const uint8_t* base[16] = {};
+  uint32_t stride[16] = {};
+} g_last;
+
+// Vertices are put together here and then copied: `out` may be the graphics card's memory, which wants whole pieces in
+// order. What a format does not have stays at the plan's defaults from one draw to the next.
+constexpr uint32_t kBlock = 32;
+alignas(64) HostVertex g_block[kBlock];
+const Plan* g_block_plan = nullptr;
+uint32_t g_block_n = 0;  // vertices that hold the defaults
+
+void copy_out(uint8_t* to, const uint8_t* from, size_t n) {
+  size_t i = 0;
+  for (; i + 32 <= n; i += 32)
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(to + i), _mm256_load_si256(reinterpret_cast<const __m256i*>(from + i)));
+  for (; i < n; i += 4) {
+    uint32_t w;
+    std::memcpy(&w, from + i, 4);
+    std::memcpy(to + i, &w, 4);
+  }
+}
+
+void decode(const gx::Draw& d, HostVertex* out) {
+  const Plan& pl = *g_last.plan;
+  if (g_block_plan != &pl) g_block_plan = &pl, g_block_n = 0;
+  const uint8_t* p = d.data;
+  for (uint32_t left = d.count; left;) {
+    const uint32_t n = left < kBlock ? left : kBlock;
+    for (; g_block_n < n; ++g_block_n) std::memcpy(&g_block[g_block_n], &pl.tmpl, sizeof(HostVertex));
+    uint8_t* const ob = reinterpret_cast<uint8_t*>(g_block);
+    uint32_t off = 0;
+    for (uint32_t i = 0, m = pl.mi_mask; m; ++i, m >>= 1)
+      if (m & 1) {
+        uint8_t* mb = ob + offsetof(HostVertex, mtx) + i;
+        for (uint32_t v = 0; v < n; ++v) mb[v * sizeof(HostVertex)] = p[v * pl.size + off];
+        ++off;
+      }
+    for (uint32_t k = 0; k < pl.n; ++k) {
+      const Step& s = pl.steps[k];
+      s.dec({p + s.src, pl.size, g_last.base[s.array], g_last.stride[s.array]}, s.scale, ob + s.dst, n);
+    }
+    copy_out(reinterpret_cast<uint8_t*>(out), ob, n * sizeof(HostVertex));
+    p += size_t(n) * pl.size;
+    out += n;
+    left -= n;
+  }
+}
+
+uint32_t load_plan(const gx::Draw& d, HostVertex* out) {
   const gx::GxState& g = gx::render_state();
   const uint32_t key[5] = {g.cp[0x50], g.cp[0x60], g.cp[0x70 + d.vat], g.cp[0x80 + d.vat], g.cp[0x90 + d.vat]};
   uint32_t h = (key[0] * 0x9E3779B1u) ^ (key[1] * 0x85EBCA77u) ^ (key[2] * 0xC2B2AE3Du) ^ (key[3] * 0x27D4EB2Fu) ^
@@ -292,48 +383,33 @@ uint32_t load_plan(const gx::Draw& d, std::vector<HostVertex>& out) {
   if (std::memcmp(pl.key, key, sizeof key)) {
     pl = build_plan(g, d.vat);
     std::memcpy(pl.key, key, sizeof key);
+    if (g_block_plan == &pl) g_block_plan = nullptr;
   }
-  // the arrays this format reads by index: base pointer and stride, once per draw
-  const uint8_t* abase[16] = {};
-  uint32_t astride[16] = {};
+  // the arrays this format reads by index: base pointer and stride
+  g_last.plan = &pl;
   for (uint32_t a = 0, m = pl.arrays; m; ++a, m >>= 1)
     if (m & 1) {
-      abase[a] = gx::hooks().mem(g.cp[0xA0 + a] & 0x1FFFFFFF);
-      astride[a] = g.cp[0xB0 + a] & 0xFF;
+      g_last.base[a] = gx::hooks().mem(g.cp[0xA0 + a] & 0x1FFFFFFF);
+      g_last.stride[a] = g.cp[0xB0 + a] & 0xFF;
     }
+  decode(d, out);
+  return pl.flags;
+}
+uint32_t load_plan(const gx::Draw& d, std::vector<HostVertex>& out) {
   const size_t base = out.size();
   out.resize(base + d.count);
-  HostVertex* o = out.data() + base;
-  const uint8_t* p = d.data;
-  const uint32_t mi_mask = pl.mi_mask, n = pl.n;
-  for (uint32_t v = 0; v < d.count; ++v, ++o) {
-    std::memcpy(o, &pl.tmpl, sizeof(HostVertex));
-    uint8_t* ob = reinterpret_cast<uint8_t*>(o);
-    if (mi_mask) {
-      uint8_t* mb = ob + offsetof(HostVertex, mtx);
-      for (uint32_t i = 0, m = mi_mask; m; ++i, m >>= 1)
-        if (m & 1) mb[i] = *p++;
-    }
-    for (uint32_t k = 0; k < n; ++k) {
-      const Step& s = pl.steps[k];
-      const uint8_t* src;
-      if (s.type == 1) {
-        src = p;
-        p += s.direct;
-      } else {
-        const uint32_t idx = s.type == 2 ? p[0] : be16(p);
-        p += s.type == 2 ? 1 : 2;
-        src = abase[s.array] + idx * astride[s.array];
-      }
-      s.dec(src, s.scale, ob + s.dst);
-    }
-  }
-  return pl.flags;
+  return load_plan(d, out.data() + base);
 }
 
 int g_mode = -1;  // 0 generic, 1 plan, 2 check
 uint64_t g_check_bad = 0, g_check_draws = 0;
 }  // namespace
+
+bool load_more_vertices(const gx::Draw& d, HostVertex* out) {
+  if (g_mode != 1 || !g_last.plan) return false;
+  decode(d, out);
+  return true;
+}
 
 uint32_t load_vertices(const gx::Draw& d, std::vector<HostVertex>& out) {
   if (g_mode < 0) {

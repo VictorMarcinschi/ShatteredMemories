@@ -65,7 +65,12 @@ std::atomic<bool> g_cp_busy{false};
 uint32_t g_fifo_gen = 0;      // bumped when the CPU writes a FIFO pointer register (under g_cp_mu)
 // Lock-free copies of the hot FIFO state: the write pointer moves on every 32-byte burst and the
 // read pointer on every CP pass (taking g_cp_mu there cost ~7 % of the game thread, profile cpt2).
-std::atomic<uint32_t> g_wp_a{0}, g_rp_a{0}, g_base_a{0}, g_end_a{0}, g_ctrl_a{0};
+// Each on its own cache line: the two threads write one each, thousands of times a picture.
+alignas(64) std::atomic<uint32_t> g_wp_a{0};
+alignas(64) std::atomic<uint32_t> g_rp_a{0};
+alignas(64) std::atomic<uint32_t> g_base_a{0};
+std::atomic<uint32_t> g_end_a{0}, g_ctrl_a{0};
+uint32_t g_room = 0;  // bytes the game thread can still write before it must look at the read pointer again (its own)
 uint64_t g_fifo_stalls = 0;
 std::atomic<uint64_t> g_fifo_written{0};  // bytes burst into the linked FIFO (wait probe)
 std::atomic<uint64_t> g_cp_progress_ms{0};  // last time the CP consumed commands (steady clock)
@@ -131,7 +136,8 @@ void pe_write(CPU&, uint32_t off, uint32_t, uint32_t v) {
 }
 
 // ---- core hooks (CP thread) ------------------------------------------------------------------
-uint64_t g_draw_dones = 0, g_tokens = 0, g_token_irqs = 0;  // heartbeat counters
+uint64_t g_draw_dones = 0, g_token_irqs = 0;  // heartbeat counters
+std::atomic<uint64_t> g_tokens{0};
 
 void on_draw_done() {
   std::lock_guard lk(g_pe_mu);
@@ -141,15 +147,17 @@ void on_draw_done() {
 }
 
 void on_token(uint16_t token, bool irq) {
+  g_tokens.fetch_add(1, std::memory_order_relaxed);
+  if (!irq || os::token_irq_unheard()) {  // thousands a picture: without the lock
+    std::atomic_ref<uint16_t>(g_pe[0x0E / 2]).store(token, std::memory_order_release);
+    return;
+  }
   std::lock_guard lk(g_pe_mu);
   g_pe[0x0E / 2] = token;
-  ++g_tokens;
-  if (irq) {
-    ++g_token_irqs;
-    if (pe_ctrl() & 4) return;  // the CPU has not answered the last one: the line is up already
-    pe_ctrl() |= 4;
-    pe_lines();
-  }
+  ++g_token_irqs;
+  if (pe_ctrl() & 4) return;  // the CPU has not answered the last one: the line is up already
+  pe_ctrl() |= 4;
+  pe_lines();
 }
 
 // Per-frame log (SHSM_FRAME_LOG=1, dev tool): one CSV row per EFB->XFB copy, written on the CP
@@ -324,17 +332,20 @@ void cp_thread() {
     if (gp_step() && g_stuck_wp.load(std::memory_order_relaxed) == ~0u) continue;
     // Nothing to do (or a command waits for more bytes): spin a moment, then sleep until kicked.
     const uint64_t idle0 = g_time_waits ? ticks() : 0;
+    const auto look = [] {
+      uint32_t wp = g_wp_a.load(std::memory_order_seq_cst);
+      if (wp == g_end_a.load()) wp = g_base_a.load();
+      return (g_ctrl_a.load() & 1) && g_rp_a.load() != wp && wp != g_stuck_wp.load(std::memory_order_relaxed) &&
+             !g_bp_hit.load(std::memory_order_relaxed);
+    };
     bool more = false;
     for (int i = 0; i < 4000 && !more; ++i) {  // ~20-50 us
       YieldProcessor();
-      uint32_t wp = g_wp_a.load(std::memory_order_acquire);
-      if (wp == g_end_a.load()) wp = g_base_a.load();
-      more = (g_ctrl_a.load() & 1) && g_rp_a.load() != wp && wp != g_stuck_wp.load(std::memory_order_relaxed) &&
-             !g_bp_hit.load(std::memory_order_relaxed);
+      more = look();
     }
     if (!more) {
       g_cp_sleeping.store(1, std::memory_order_seq_cst);
-      WaitForSingleObject(g_cp_event, 2);  // the 2 ms bound only guards against a missed kick
+      if (!look()) WaitForSingleObject(g_cp_event, 2);  // looked again: a write before the flag was up kicks nobody
       g_cp_sleeping.store(0, std::memory_order_seq_cst);
     }
     if (g_time_waits) g_cp_idle_ticks.fetch_add(ticks() - idle0, std::memory_order_relaxed);
@@ -363,6 +374,7 @@ uint32_t cp_read(CPU&, uint32_t off, uint32_t size) {
 
 void cp_write(CPU&, uint32_t off, uint32_t size, uint32_t v) {
   off &= 0x7E;
+  g_room = 0;
   {
     std::unique_lock<std::mutex> lk(g_cp_mu, std::defer_lock);
     if (g_async) lk.lock();
@@ -395,21 +407,23 @@ void cp_write(CPU&, uint32_t off, uint32_t size, uint32_t v) {
 
 // ---- PI FIFO + gather pipe ---------------------------------------------------------------------
 uint32_t g_pi_base = 0, g_pi_end = 0, g_pi_wp = 0;  // wp: address | bit 29 wrapped
-uint8_t g_gather[32];
-uint32_t g_gather_n = 0;
 
-// Linked mode: wait while the burst at `a` would overwrite FIFO data the CP has not read yet.
+// Linked mode: wait while the next burst would overwrite FIFO data the CP has not read yet. Leaves in g_room what fits
+// after it: the read pointer only moves on, so until then nothing needs to be looked at.
 uint64_t g_bp_full_irqs = 0;
 
-void wait_for_space(CPU& c, uint32_t a) {
+void wait_for_space(CPU& c) {
+  g_room = 0;
   for (;;) {
     if (!(g_ctrl_a.load() & 1)) return;  // GP not reading: nothing to protect
     uint32_t base = g_base_a.load(), end = g_end_a.load(), rp = g_rp_a.load(), wp = g_wp_a.load();
     if (!(end > base && rp >= base && rp < end && wp >= base && wp <= end)) return;
     if (wp == end) wp = base;
     uint32_t size = end - base, used = wp >= rp ? wp - rp : size - (rp - wp);
-    (void)a;
-    if (used + 32 + 4096 < size) return;  // keep a margin: the CP may be mid-command at rp
+    if (used + 32 + 4096 < size) {  // keep a margin: the CP may be mid-command at rp
+      g_room = size - (used + 32 + 4096) - 1;
+      return;
+    }
     if (g_bp_hit.load(std::memory_order_relaxed)) {
       // The GP stands at the breakpoint and only the game's own CP interrupt handler releases it.
       // On the console that interrupt is asynchronous; here it waits for a safe point, so take one
@@ -438,11 +452,17 @@ void wait_for_space(CPU& c, uint32_t a) {
 }
 
 void burst(CPU& c) {
-  uint32_t a = g_pi_wp & 0x1FFFFFE0;
+  uint8_t line[32];
+  std::memcpy(line, hw::g_gather, 32);
+  hw::g_gather_n -= 32;
+  std::memcpy(hw::g_gather, hw::g_gather + 32, 8);  // what a write across the end left over
   bool linked = (g_cpr[0x02 / 2] & 0x10) != 0;
-  if (g_async && linked) wait_for_space(c, a);
-  std::memcpy(mem(a), g_gather, 32);
-  g_gather_n = 0;
+  if (g_async && linked) {
+    if (g_room >= 32) g_room -= 32;
+    else wait_for_space(c);
+  }
+  uint32_t a = g_pi_wp & 0x1FFFFFE0;
+  std::memcpy(mem(a), line, 32);
   a += 32;
   uint32_t wrapped = g_pi_wp & 0x20000000;
   if (a >= wrap_end(g_pi_end) && g_pi_end > g_pi_base) {
@@ -451,9 +471,9 @@ void burst(CPU& c) {
   }
   g_pi_wp = a | wrapped;
   if (linked) {  // GP linked to the CPU FIFO: its write pointer follows
-    g_fifo_written.fetch_add(32, std::memory_order_relaxed);
+    g_fifo_written.store(g_fifo_written.load(std::memory_order_relaxed) + 32, std::memory_order_relaxed);  // one writer
     if (g_async) {
-      g_wp_a.store(a, std::memory_order_release);  // after the burst's bytes are in memory
+      g_wp_a.store(a, std::memory_order_seq_cst);  // after the burst's bytes, before the look at g_cp_sleeping
     } else {
       set_cp32(0x34, a);
     }
@@ -462,9 +482,10 @@ void burst(CPU& c) {
 }
 
 void gather_write(CPU& c, uint32_t, uint32_t size, uint32_t v) {
+  // Writes arrive through hw::g_gather_burst; only an odd address in the block comes here.
   for (uint32_t i = 0; i < size; ++i) {
-    g_gather[g_gather_n++] = uint8_t(v >> (8 * (size - 1 - i)));
-    if (g_gather_n == 32) burst(c);
+    hw::g_gather[hw::g_gather_n++] = uint8_t(v >> (8 * (size - 1 - i)));
+    if (hw::g_gather_n == 32) burst(c);
   }
 }
 
@@ -482,10 +503,11 @@ uint32_t pi_fifo_read(CPU&, uint32_t off, uint32_t) {
 }
 
 void pi_fifo_write(CPU&, uint32_t off, uint32_t, uint32_t v) {
+  g_room = 0;
   switch (off & ~3u) {
     case 0x0: g_pi_base = v & 0x3FFFFFFF; break;
     case 0x4: g_pi_end = v & 0x3FFFFFFF; break;
-    default: g_pi_wp = v & 0x3FFFFFE0; g_gather_n = 0; break;
+    default: g_pi_wp = v & 0x3FFFFFE0; hw::g_gather_n = 0; break;
   }
 }
 
@@ -512,7 +534,7 @@ std::string cp_debug_state() {
                 g_async ? "thread" : "synchronous", ctrl, base, end, rp, wp, dist, int(g_cp_busy.load()),
                 int(g_cp_sleeping.load()), last ? (long long)(now_ms() - last) : -1LL,
                 (unsigned long long)g_fifo_stalls, bpa, (unsigned long long)g_bp_hits, int(g_bp_hit.load()), pc, tok,
-                (unsigned long long)g_draw_dones, (unsigned long long)g_tokens, (unsigned long long)g_token_irqs, g_pi_wp);
+                (unsigned long long)g_draw_dones, (unsigned long long)g_tokens.load(), (unsigned long long)g_token_irqs, g_pi_wp);
   return b;
 }
 
@@ -554,6 +576,7 @@ void gx_init() {
   hw::register_block({"PE", 0xCC001000, 0x100, &pe_read, &pe_write});
   hw::register_block({"PI FIFO", 0xCC00300C, 0x0C, &pi_fifo_read, &pi_fifo_write});
   hw::register_block({"GX gather pipe", 0xCC008000, 0x08, &gather_read, &gather_write});
+  hw::g_gather_burst = &burst;
 }
 
 }  // namespace shsm::gx

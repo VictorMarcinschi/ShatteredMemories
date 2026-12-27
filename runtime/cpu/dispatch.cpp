@@ -29,7 +29,18 @@ std::unordered_map<uint32_t, GuestFn>& natives() {
 constexpr uint32_t kNativeReturnLr = 0xFFFFFFF0u;  // LR seen by guest code called from native code
 }  // namespace
 
-void register_native(uint32_t addr, GuestFn fn) { natives()[addr] = fn; }
+// The last answers by address: the game calls through pointers tens of thousands of times a picture. (Guest thread only.)
+struct Known {
+  uint32_t target;
+  GuestFn fn;
+};
+Known g_known[4096];
+void forget_known() { std::memset(g_known, 0, sizeof g_known); }
+
+void register_native(uint32_t addr, GuestFn fn) {
+  natives()[addr] = fn;
+  forget_known();
+}
 
 void native_return(CPU& c) {
 #if SHSM_DEV_CHECKS
@@ -68,7 +79,7 @@ GuestFn generated_function(uint32_t target) {
   return nullptr;
 }
 
-GuestFn lookup(uint32_t target) {
+static GuestFn lookup_slow(uint32_t target) {
   if (!natives().empty()) {
     auto it = natives().find(target);
     if (it != natives().end()) return it->second;
@@ -76,11 +87,20 @@ GuestFn lookup(uint32_t target) {
   return generated_function(target);
 }
 
+GuestFn lookup(uint32_t target) {
+  Known& k = g_known[(target >> 2) & 4095];
+  if (k.target == target && k.fn) return k.fn;
+  GuestFn fn = lookup_slow(target);
+  if (fn) k = {target, fn};
+  return fn;
+}
+
 int rso_module_linked(const char* name, const uint32_t sec_real[8]) {
   for (uint32_t i = 0; i < g_rso_module_count && i < kMaxRsoModules; ++i) {
     if (std::strcmp(g_rso_modules[i].name, name) != 0) continue;
     for (int s = 0; s < 8; ++s) g_rso_sec[i][s] = sec_real[s];
     rso_module_unlinked(name);  // a second load of the same module replaces the first
+    forget_known();
     loaded().push_back({i, sec_real[1], sec_real[1] + g_rso_modules[i].size[1]});
     log_write(LogLevel::Info, "rso: %s linked, code 0x%08X-0x%08X (nominal 0x%08X), data 0x%08X 0x%08X 0x%08X 0x%08X bss 0x%08X",
               name, sec_real[1], sec_real[1] + g_rso_modules[i].size[1], g_rso_modules[i].nominal[1], sec_real[2],
@@ -96,6 +116,7 @@ void rso_module_unlinked(const char* name) {
   for (size_t i = 0; i < v.size(); ++i)
     if (std::strcmp(g_rso_modules[v[i].id].name, name) == 0) {
       v.erase(v.begin() + ptrdiff_t(i));
+      forget_known();
       return;
     }
 }

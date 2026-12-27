@@ -202,12 +202,23 @@ void run(const Hdr* h) {
       if (g_down.xf_changed) g_down.xf_changed();
       break;
     }
-    case kBp: g_state.bp[p[0] & 0xFF] = p[1]; break;
-    case kKonst: g_state.konst[p[0] & 7] = p[1]; break;
-    case kCp: g_state.cp[p[0] & 0xFF] = p[1]; break;
+    case kBp:
+      g_state.bp[p[0] & 0xFF] = p[1];
+      if (g_down.bp_stored) g_down.bp_stored(p[0] & 0xFF, false);
+      break;
+    case kKonst:
+      g_state.konst[p[0] & 7] = p[1];
+      if (g_down.bp_stored) g_down.bp_stored(0xE0 + (p[0] & 7), true);
+      break;
+    case kCp:
+      g_state.cp[p[0] & 0xFF] = p[1];
+      if (g_down.cp_stored) g_down.cp_stored(p[0] & 0xFF);
+      break;
     case kState:  // gpu_thread_sync_state (replay tool)
       std::memcpy(&g_state, p, sizeof g_state);
       if (g_down.xf_changed) g_down.xf_changed();
+      if (g_down.bp_stored) g_down.bp_stored(0, false);
+      if (g_down.cp_stored) g_down.cp_stored(0);
       break;
     case kTmem:
       std::memcpy(g_tmem + p[0], p + 2, p[1]);

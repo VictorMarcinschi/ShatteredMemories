@@ -19,4 +19,10 @@ struct MmioBlock {
 // smallest block containing an address handles it.
 void register_block(const MmioBlock& b);
 
+// The write-gather pipe (0xCC008000-7), through which every graphics command goes: its bytes are collected here
+// without a look-up, and `g_gather_burst` (runtime/gx/command_processor.cpp) takes them when 32 are there. Guest thread.
+extern uint8_t g_gather[40];
+extern uint32_t g_gather_n;
+extern void (*g_gather_burst)(CPU& c);
+
 }  // namespace shsm::hw

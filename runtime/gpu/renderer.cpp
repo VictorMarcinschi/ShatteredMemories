@@ -52,6 +52,7 @@
 #include "efb_encode_comp.h"
 #include "efb_encode_z_comp.h"
 #include "efb_tile_comp.h"
+#include "efb_untile_comp.h"
 #include "gx_uber_d_frag.h"
 #include "efb_clear_vert.h"
 #include "efb_clear_frag.h"
@@ -92,9 +93,13 @@ struct Scoped {
 
 constexpr uint32_t kEfbW = 640, kEfbH = 528;
 constexpr uint32_t kMaxTextures = 4096;
-constexpr VkDeviceSize kVertexRing = 64ull << 20, kIndexRing = 16ull << 20, kXfRing = 64ull << 20,
+constexpr VkDeviceSize kVertexRing = 64ull << 20, kIndexRing = 16ull << 20, kXfRing = 16ull << 20,
                        kBpRing = 8ull << 20, kUploadRing = 64ull << 20;
-constexpr uint32_t kXfWords = 0x1058, kBpWords = 0x108;
+constexpr uint32_t kBpWords = 0x108, kBpAlign = 256;  // (256: the most Vulkan lets a card ask for a uniform buffer's place)
+// The parts of XF memory the shaders read (gx_common.glsl xf_at): address, words. The whole of it is 16.7 KB, and
+// it went to the graphics card with every new matrix.
+constexpr uint32_t kXfParts[][2] = {{0x000, 0x108}, {0x400, 0x60}, {0x500, 0x108}, {0x600, 0x80}, {0x1000, 0x58}};
+constexpr uint32_t kXfWords = 0x348;
 
 struct Buffer {
   VkBuffer buf = VK_NULL_HANDLE;
@@ -107,11 +112,12 @@ struct Image {
   VkImage img = VK_NULL_HANDLE;
   VkDeviceMemory mem = VK_NULL_HANDLE;
   VkImageView view = VK_NULL_HANDLE;
+  uint32_t w = 0, h = 0;
 };
 struct Texture {
   Image im;
   uint32_t w = 0, h = 0, levels = 1;
-  uint64_t hash = 0;
+  uint64_t hash = 0, quick = 0;  // of the content: its name; to notice changes (quick_hash)
   uint64_t checked = ~0ull;  // frame the content was last verified
   uint64_t used = 0;         // Vk::xfb_copies when a draw last looked it up (evict_textures)
   uint64_t bytes = 0;        // of its image, all levels
@@ -183,6 +189,13 @@ struct PendingCopy {
   bool depth;  // a Z24 copy: readback holds float depth, converted at the resolve
   CopyTex* ct;
   uint64_t gen;
+};
+// A texture that lies over copies not in guest memory yet, put together on the GPU (patched_texture).
+struct PatchTex {
+  Image im;
+  VkDescriptorSet set = VK_NULL_HANDLE;
+  std::unordered_map<uint64_t, uint32_t> desc;  // by sampler registers
+  uint64_t frame = ~0ull, epoch = 0;            // Vk::frame and Vk::tex_epoch it was made in
 };
 // A token whose copies the completion thread writes to guest memory once the GPU has made them
 // (see defer_token). Owned by the CP thread; the completion thread works on it between queueing
@@ -476,8 +489,42 @@ struct Vk {
   uint64_t tex_bytes = 0, n_evicted = 0;
   bool recording = false, rendering = false;
   bool xf_dirty = true;
-  uint32_t xf_base = 0, bp_base = 0;
+  uint32_t xf_base = 0, bp_off = 0, last_bp_off = ~0u;  // bp_off: bytes, the uniform buffer's place
+  VkDescriptorSetLayout bdsl = VK_NULL_HANDLE;
+  VkDescriptorSet bset = VK_NULL_HANDLE;
+  struct { uint32_t w = 0, h = 0; } desc_size[kMaxTextures];  // of the images in the texture table (set_desc)
   bool have_bp = false;
+  // Strips drawn together (on_draw): the last draw stays open while no register, palette or copy changes, and the
+  // draws after it add their vertices and indices to it. The game's models are lists of strips of a few triangles.
+  bool patch = true;       // SHSM_COPY_PATCH=0: a texture over copies under way waits for the graphics card
+  bool patch_check = false;  // =check: waits too, and compares the two
+  uint64_t patch_ok = 0, patch_bad = 0, patch_texels = 0;
+  std::unordered_map<uint64_t, PatchTex> patch_tex;
+  VkPipeline untile_pipe = VK_NULL_HANDLE;
+  uint64_t n_patched = 0;
+  bool near_rings = true;  // SHSM_NEAR_RINGS=0: vertices, matrices and registers in system memory
+  bool merge = true;       // SHSM_MERGE=0: one Vulkan draw for each of the game's
+  bool state_new = true;   // something a draw depends on has changed since the last one
+  bool bp_new = true;      // a BP register or konst colour a draw reads has
+  struct {
+    uint32_t n = 0, first = 0, verts = 0, topo = 0, vat = 0;
+    int32_t base = 0;
+    bool tri = false;
+    VkDeviceSize vend = 0, iend = 0;
+  } open;
+  uint64_t n_vk_draws = 0;
+  // The last draw's textures and pipeline, for draws where only matrices or vertices changed
+  bool tex_copy = false;   // a lookup since then answered with an EFB copy
+  struct {
+    bool ok = false;
+    uint32_t tex[8] = {}, shadow = 0;
+    uint64_t frame = 0, epoch = 0;
+  } same_tex;
+  struct {
+    uint64_t key = ~0ull;
+    uint32_t tex[8] = {}, shadow = 0;
+    VkPipeline pipe = VK_NULL_HANDLE;
+  } same_pipe;
   uint32_t last_bp[kBpWords];
   uint64_t frame = 0;
   uint64_t tmem_gen = 1;  // bumped by every TMEM load (palette_hash); 0 never matches a cache entry
@@ -504,7 +551,10 @@ uint32_t mem_type(uint32_t bits, VkMemoryPropertyFlags want) {
 
 // readback: host-cached memory. Plain host-visible memory is write-combined on NVIDIA, and the
 // CPU read 1.1 MB of EFB copy per frame from it at ~25 ms.
-Buffer make_buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool readback = false) {
+// near_gpu: in the graphics card's own memory where the CPU can write it (256 MB of it, or all with resizable BAR),
+// for what shaders read: every pixel reads its draw's colours, and from system memory that crosses PCIe each time.
+// System memory when there is none of it left. The CPU must only write there.
+Buffer make_buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool readback = false, bool near_gpu = false) {
   Buffer b;
   b.size = b.hi = size;
   VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -517,8 +567,19 @@ Buffer make_buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool readback = 
   ai.allocationSize = req.size;
   VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
   if (readback) want |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-  ai.memoryTypeIndex = mem_type(req.memoryTypeBits, want);
-  VKCHECK(vkAllocateMemory(v.dev, &ai, nullptr, &b.mem));
+  if (near_gpu && v.near_rings) {
+    const VkMemoryPropertyFlags local = want | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    for (uint32_t i = 0; i < v.memprops.memoryTypeCount && !b.mem; ++i)
+      if ((req.memoryTypeBits >> i & 1) && (v.memprops.memoryTypes[i].propertyFlags & local) == local) {
+        ai.memoryTypeIndex = i;
+        if (vkAllocateMemory(v.dev, &ai, nullptr, &b.mem) != VK_SUCCESS) b.mem = VK_NULL_HANDLE;
+      }
+    if (!b.mem) log_write(LogLevel::Info, "renderer: %llu MB for shaders in system memory", (unsigned long long)(size >> 20));
+  }
+  if (!b.mem) {
+    ai.memoryTypeIndex = mem_type(req.memoryTypeBits, want);
+    VKCHECK(vkAllocateMemory(v.dev, &ai, nullptr, &b.mem));
+  }
   VKCHECK(vkBindBufferMemory(v.dev, b.buf, b.mem, 0));
   VKCHECK(vkMapMemory(v.dev, b.mem, 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void**>(&b.map)));
   return b;
@@ -545,6 +606,8 @@ Image make_image(uint32_t w, uint32_t h, uint32_t levels, VkFormat fmt, VkImageU
   VKCHECK(vkAllocateMemory(v.dev, &ai, nullptr, &im.mem));
   VKCHECK(vkBindImageMemory(v.dev, im.img, im.mem, 0));
   VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  im.w = w;
+  im.h = h;
   vi.image = im.img;
   vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
   vi.format = fmt;
@@ -590,6 +653,66 @@ void mem_barrier(VkPipelineStageFlags2 src, VkAccessFlags2 srca, VkPipelineStage
   vkCmdPipelineBarrier2(v.cmd, &di);
 }
 
+// ---- where the graphics card's time goes (SHSM_GPU_SPLIT=1: the draws before every EFB copy of a frame, the
+// copy, its clear; 2: every recorded draw too, which keeps draws from overlapping, so only the order counts) ----
+struct GpuSplit {
+  static constexpr uint32_t kMarks = 32768;
+  int mode = 0;
+  VkQueryPool pool = VK_NULL_HANDLE;
+  std::vector<uint32_t> what;  // of each mark: copy of the frame << 16 | draw, or kCopy / kClear / kStart
+  std::unordered_map<uint32_t, double> ms;
+  std::unordered_map<uint32_t, std::string> note;
+  uint32_t copy = 0, draw = 0, frames = 0;
+  bool fresh = true;
+} g_split;
+constexpr uint32_t kSplitCopy = 0xFFFF, kSplitClear = 0xFFFE, kSplitDraws = 0xFFFD, kSplitStart = 0xFFFFFFFF;
+
+void split_mark(uint32_t what) {
+  if (!g_split.mode || g_split.what.size() >= GpuSplit::kMarks || !v.recording) return;
+  vkCmdWriteTimestamp2(v.cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, g_split.pool, uint32_t(g_split.what.size()));
+  g_split.what.push_back(what);
+}
+void split_begin() {  // a command buffer begins
+  if (!g_split.mode) return;
+  if (g_split.fresh) {
+    if (!g_split.pool) {
+      VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+      qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+      qi.queryCount = GpuSplit::kMarks;
+      VKCHECK(vkCreateQueryPool(v.dev, &qi, nullptr, &g_split.pool));
+    }
+    vkCmdResetQueryPool(v.cmd, g_split.pool, 0, GpuSplit::kMarks);
+    g_split.fresh = false;
+  }
+  split_mark(kSplitStart);
+}
+void split_collect() {  // the graphics card has finished everything
+  if (!g_split.mode || g_split.what.empty()) return;
+  std::vector<uint64_t> t(g_split.what.size());
+  if (vkGetQueryPoolResults(v.dev, g_split.pool, 0, uint32_t(t.size()), t.size() * 8, t.data(), 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+    for (size_t i = 1; i < t.size(); ++i)
+      if (g_split.what[i] != kSplitStart && t[i] > t[i - 1]) g_split.ms[g_split.what[i]] += double(t[i] - t[i - 1]) * v.ts_period_ns / 1e6;
+  g_split.what.clear();
+  g_split.fresh = true;
+}
+void split_frame() {  // at the XFB copy, after its wait
+  if (!g_split.mode) return;
+  g_split.copy = 0;
+  if (++g_split.frames < 100) return;
+  std::vector<std::pair<double, uint32_t>> l;
+  double sum = 0;
+  for (auto& [k, ms] : g_split.ms) l.push_back({ms / g_split.frames, k}), sum += ms / g_split.frames;
+  std::sort(l.rbegin(), l.rend());
+  log_write(LogLevel::Info, "gpu split: %.2f ms a frame", sum);
+  for (size_t i = 0; i < l.size() && i < 40; ++i) {
+    const uint32_t d = l[i].second & 0xFFFF;
+    const std::string part = d == kSplitCopy ? "copy" : d == kSplitClear ? "clear" : d == kSplitDraws ? "draws" : "draw " + std::to_string(d);
+    log_write(LogLevel::Info, "gpu split: %.3f ms copy %u %s %s", l[i].first, l[i].second >> 16, part.c_str(), g_split.note[l[i].second].c_str());
+  }
+  g_split.ms.clear();
+  g_split.frames = 0;
+}
+
 // ---- command buffer lifecycle -------------------------------------------------------------------
 void begin_cmd() {
   if (v.recording) return;
@@ -601,14 +724,27 @@ void begin_cmd() {
   vkCmdResetQueryPool(v.cmd, v.ts_pool, 2 * (v.cmd_base + v.cmd_i), 2);
   vkCmdWriteTimestamp2(v.cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, v.ts_pool, 2 * (v.cmd_base + v.cmd_i));
   v.recording = true;
+  split_begin();
   v.draws_in_cmd = 0;
   LARGE_INTEGER q;
   QueryPerformanceCounter(&q);
   v.cmd_qpc = q.QuadPart;
 }
 
+// Records the open draw (Vk::open).
+void close_draw() {
+  if (!v.open.n) return;
+  // The rings stay bound at offset 0: the draw's place in them is its first index / vertex.
+  vkCmdDrawIndexed(v.cmd, v.open.n, 1, v.open.first, v.open.base, 0);
+  if (g_split.mode == 2) split_mark(g_split.copy << 16 | std::min(g_split.draw++, 0xFFF0u));
+  v.open.n = 0;
+  ++v.n_vk_draws;
+  ++v.draws_in_cmd;
+}
+
 void end_rendering() {
   if (!v.rendering) return;
+  close_draw();
   vkCmdEndRendering(v.cmd);
   v.rendering = false;
 }
@@ -655,6 +791,7 @@ void submit_early() {
     return;
   }
   end_rendering();
+  split_mark(g_split.copy << 16 | kSplitDraws);  // (nothing is left of it where a copy has just been marked)
   vkCmdWriteTimestamp2(v.cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, v.ts_pool, 2 * (v.cmd_base + v.cmd_i) + 1);
   VKCHECK(vkEndCommandBuffer(v.cmd));
   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -701,11 +838,12 @@ void flush() {
   if (v.rt_on) rt::collect();
   drain_completions();  // their copies leave the readback ring before it is reused
   add_gpu_time(v.cmd_base, v.cmd_i + 1);  // this flush's command buffers
+  split_collect();
   v.recording = false;
   v.cmd_i = 0;
   ++v.stats.submits;
   for (Buffer* b : {&v.vtx, &v.idx, &v.xf, &v.bp, &v.upload}) b->used = b->lo;
-  v.xf_dirty = true;
+  v.xf_dirty = v.state_new = true;
   v.have_bp = false;
 }
 
@@ -794,6 +932,34 @@ uint64_t hash64(const uint8_t* p, size_t n, uint64_t h = 0xCBF29CE484222325ull) 
   return h;
 }
 
+// Has this texture changed since the last frame? 7 MB a frame go through here, so this one is made for speed (eight
+// lanes, a different key for every 128 bytes); hash64 stays the content's name (prompts, materials).
+uint64_t quick_hash(const uint8_t* p, size_t n) {
+  if (n < 128) return hash64(p, n);
+  const __m256i step = _mm256_set_epi64x(0x9E3779B185EBCA87ll, 0x27D4EB2F165667C5ll, 0x165667B19E3779F9ll, 0x2545F4914F6CDD1Dll);
+  const __m256i mix = _mm256_set1_epi64x(0x9FB21C651E98DF25ll);
+  __m256i key[4], acc[4];
+  for (int k = 0; k < 4; ++k) {
+    key[k] = _mm256_add_epi64(step, _mm256_set1_epi64x(int64_t(0xC2B2AE3D27D4EB4Full * uint64_t(k + 1))));
+    acc[k] = _mm256_xor_si256(key[k], mix);
+  }
+  auto block = [&](const uint8_t* q) {
+    for (int k = 0; k < 4; ++k) {
+      const __m256i d = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(q + 32 * k)), x = _mm256_xor_si256(d, key[k]);
+      acc[k] = _mm256_add_epi64(acc[k], _mm256_add_epi64(_mm256_mul_epu32(x, _mm256_srli_epi64(x, 32)), _mm256_shuffle_epi32(d, 0x4E)));
+      key[k] = _mm256_add_epi64(key[k], step);
+      // turned every time: the order of the blocks counts, not only their sum
+      acc[k] = _mm256_or_si256(_mm256_slli_epi64(acc[k], 23), _mm256_srli_epi64(acc[k], 41));
+    }
+  };
+  size_t i = 0;
+  for (; i + 128 <= n; i += 128) block(p + i);
+  if (i < n) block(p + n - 128);
+  uint64_t l[16];
+  std::memcpy(l, acc, sizeof l);
+  return hash64(reinterpret_cast<const uint8_t*>(l), sizeof l, 0xCBF29CE484222325ull ^ n);
+}
+
 // Drops up to n textures no draw has used for `idle` frames, the longest idle first. At least two frames,
 // so the GPU is done with them: one frame at most is in flight (Vk::defer). Returns how many went.
 size_t drop_textures(uint64_t idle, size_t n) {
@@ -819,6 +985,19 @@ size_t drop_textures(uint64_t idle, size_t n) {
 }
 
 // A free slot of the texture table, or 0xFFFF (the draw then samples nothing).
+// Texture table entry idx: the shaders' lookups, and for spec_words the image's size.
+void set_desc(uint32_t idx, const VkDescriptorImageInfo& ii, const Image& im) {
+  VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  w.dstSet = v.set;
+  w.dstBinding = 2;
+  w.dstArrayElement = idx;
+  w.descriptorCount = 1;
+  w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  w.pImageInfo = &ii;
+  vkUpdateDescriptorSets(v.dev, 1, &w, 0, nullptr);
+  v.desc_size[idx] = {im.w, im.h};
+}
+
 uint32_t alloc_desc() {
   // more new textures in one frame than slots were free
   if (v.free_descs.empty() && v.next_desc >= v.desc_limit && v.evict) drop_textures(2, 64);
@@ -1007,14 +1186,7 @@ uint32_t prompt_desc(int kind, int dev, uint32_t mode0, uint32_t mode1) {
   const uint32_t idx = alloc_desc();
   if (idx == 0xFFFF) return 0xFFFF;
   VkDescriptorImageInfo ii{sampler(m0, m1, false), t.im.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-  VkWriteDescriptorSet w2{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-  w2.dstSet = v.set;
-  w2.dstBinding = 2;
-  w2.dstArrayElement = idx;
-  w2.descriptorCount = 1;
-  w2.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-  w2.pImageInfo = &ii;
-  vkUpdateDescriptorSets(v.dev, 1, &w2, 0, nullptr);
+  set_desc(idx, ii, t.im);
   t.desc[skey] = idx;
   return idx | scale_bits;
 }
@@ -1103,14 +1275,7 @@ uint32_t hd_desc(int entry, uint32_t mode0, uint32_t mode1, bool fx) {
   const uint32_t idx = alloc_desc();
   if (idx == 0xFFFF) return 0xFFFF;
   VkDescriptorImageInfo ii{sampler(mode0, mode1, true, fx), t.im.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-  VkWriteDescriptorSet w2{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-  w2.dstSet = v.set;
-  w2.dstBinding = 2;
-  w2.dstArrayElement = idx;
-  w2.descriptorCount = 1;
-  w2.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-  w2.pImageInfo = &ii;
-  vkUpdateDescriptorSets(v.dev, 1, &w2, 0, nullptr);
+  set_desc(idx, ii, t.im);
   t.desc[skey] = idx;
   return idx | scale_bits;
 }
@@ -1118,7 +1283,7 @@ uint32_t hd_desc(int entry, uint32_t mode0, uint32_t mode1, bool fx) {
 void resolve_all(int reason);
 void reap_done();
 uint64_t copy_key(uint32_t addr, uint32_t w, uint32_t h);
-CopyTex* copy_for_texture(uint32_t addr, uint32_t w, uint32_t h, uint32_t fmt, uint32_t levels, bool pal, uint32_t bytes);
+CopyTex* copy_for_texture(uint32_t addr, uint32_t w, uint32_t h, uint32_t fmt, uint32_t levels, bool pal, uint32_t bytes, bool* patch);
 uint32_t copy_texture_desc(CopyTex& ct, uint32_t tfmt, uint32_t mode0, uint32_t mode1, uint32_t addr,
                            const uint8_t* tlut = nullptr, uint32_t tlut_fmt = 0, uint64_t pal_hash = 0);
 
@@ -1176,6 +1341,114 @@ bool map_offset_tap(const gx::GxState& g, uint32_t m, float& ox, float& oy) {
 }
 
 // Descriptor index of texture map m for the current state (0xFFFF: none).
+Image make_general_image(uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage);
+// An RGBA8 texture over EFB copies that are not in guest memory yet. The game's blur does this three times a frame: it
+// copies a small picture into the corner of a larger texture and draws from that. Waiting for the graphics card each
+// time kept it and this thread from working side by side; instead the bytes are put together in the GPU's own order:
+// what guest memory holds, then the copies' tiled bytes over it, as copy_out_data would write them.
+uint32_t patched_texture(uint32_t addr, uint32_t w, uint32_t h, uint32_t bytes, uint32_t mode0, uint32_t mode1) {
+  PatchTex& t = v.patch_tex[copy_key(addr, w, h)];
+  if (t.frame != v.frame || t.epoch != v.tex_epoch) {
+    std::vector<PendingCopy> over;  // in the order they were made; by value: the ring below may flush
+    auto take = [&](const PendingCopy& p) {
+      if (addr < p.dest + p.bytes && p.dest < addr + bytes) over.push_back(p);
+    };
+    for (const Batch* b : v.batches)
+      for (const PendingCopy& p : b->copies) take(p);
+    for (const PendingCopy& p : v.pending) take(p);
+    const bool in_render = v.rendering;
+    begin_cmd();
+    end_rendering();
+    const VkDeviceSize off = ring(v.upload, bytes, 16);
+    begin_cmd();
+    // (The completion thread may be writing one of the copies there: those bytes are replaced below.)
+    std::memcpy(v.upload.map + off, gx::hooks().mem(addr), bytes);
+    std::vector<uint32_t> before;
+    if (v.patch_check) before.resize(size_t(w) * h), decode_texture(6, w, h, gx::hooks().mem(addr), nullptr, 0, before.data());
+    if (!t.im.img) {
+      t.im = make_general_image(w, h, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                                                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+      VkDescriptorSetAllocateInfo a{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+      a.descriptorPool = v.cpool;
+      a.descriptorSetCount = 1;
+      a.pSetLayouts = &v.tdsl;
+      if (vkAllocateDescriptorSets(v.dev, &a, &t.set) != VK_SUCCESS) fatal("renderer: out of EFB copy descriptor sets");
+      VkDescriptorImageInfo ii{VK_NULL_HANDLE, t.im.view, VK_IMAGE_LAYOUT_GENERAL};
+      VkDescriptorBufferInfo bi{v.upload.buf, 0, VK_WHOLE_SIZE};
+      VkWriteDescriptorSet wd[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+      wd[0].dstSet = wd[1].dstSet = t.set;
+      wd[1].dstBinding = 1;
+      wd[0].descriptorCount = wd[1].descriptorCount = 1;
+      wd[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+      wd[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+      wd[0].pImageInfo = &ii;
+      wd[1].pBufferInfo = &bi;
+      vkUpdateDescriptorSets(v.dev, 2, wd, 0, nullptr);
+    }
+    std::vector<VkBufferCopy> rows;
+    for (const PendingCopy& p : over) {
+      rows.clear();
+      for (uint32_t r = 0; r < p.rows; ++r) {
+        const uint32_t from = p.dest + r * p.stride, lo = std::max(from, addr), hi = std::min(from + p.row_bytes, addr + bytes);
+        if (lo < hi) rows.push_back({p.tiled_off + VkDeviceSize(r) * p.row_bytes + (lo - from), off + (lo - addr), hi - lo});
+      }
+      // after the shader that wrote the bytes, and after the copy before this one
+      mem_barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                  VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                  VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+      if (!rows.empty()) vkCmdCopyBuffer(v.cmd, v.readback.buf, v.upload.buf, uint32_t(rows.size()), rows.data());
+    }
+    // the bytes before the decoder; the last picture's readers before the new one; the readback ring may be reused after
+    mem_barrier(VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    vkCmdBindPipeline(v.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, v.untile_pipe);
+    vkCmdBindDescriptorSets(v.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, v.tlayout, 0, 1, &t.set, 0, nullptr);
+    const int32_t pc[8] = {int32_t(w), int32_t(h), int32_t((w + 3) / 4), int32_t(off / 4)};
+    vkCmdPushConstants(v.cmd, v.tlayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+    vkCmdDispatch(v.cmd, (w + 7) / 8, (h + 7) / 8, 1);
+    mem_barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    if (v.patch_check && VkDeviceSize(w) * h * 4 <= v.check.size) {
+      mem_barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                  VK_ACCESS_2_TRANSFER_READ_BIT);
+      VkBufferImageCopy ic{};
+      ic.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      ic.imageExtent = {w, h, 1};
+      vkCmdCopyImageToBuffer(v.cmd, t.im.img, VK_IMAGE_LAYOUT_GENERAL, v.check.buf, 1, &ic);
+      resolve_all(kWaitSample);
+      flush();
+      drain_completions();
+      std::vector<uint32_t> cpu(size_t(w) * h);
+      decode_texture(6, w, h, gx::hooks().mem(addr), nullptr, 0, cpu.data());
+      size_t bad = 0;
+      for (size_t i = 0; i < cpu.size(); ++i) {
+        bad += cpu[i] != reinterpret_cast<const uint32_t*>(v.check.map)[i];
+        v.patch_texels += cpu[i] != before[i];
+      }
+      ++(bad ? v.patch_bad : v.patch_ok);
+      if (bad || (v.patch_ok & (v.patch_ok - 1)) == 0)
+        log_write(bad ? LogLevel::Warn : LogLevel::Info,
+                  "copy check: texture 0x%08X %ux%u over %zu copies: %zu texels wrong; so far %llu right, %llu wrong, %llu texels changed by copies",
+                  addr, w, h, over.size(), bad, (unsigned long long)v.patch_ok, (unsigned long long)v.patch_bad, (unsigned long long)v.patch_texels);
+      begin_cmd();
+    }
+    if (in_render) begin_rendering();
+    ++v.frame;  // as after a wait: textures looked up from here on are checked again
+    t.frame = v.frame;
+    t.epoch = v.tex_epoch;
+    ++v.n_patched;
+  }
+  const uint64_t skey = uint64_t(mode0 & 0xFFFFFF) | uint64_t(mode1 & 0xFFFFFF) << 24;
+  if (auto it = t.desc.find(skey); it != t.desc.end()) return it->second;
+  const uint32_t idx = alloc_desc();
+  if (idx == 0xFFFF) return 0xFFFF;
+  VkDescriptorImageInfo ii{sampler(mode0, mode1, true), t.im.view, VK_IMAGE_LAYOUT_GENERAL};
+  set_desc(idx, ii, t.im);
+  t.desc[skey] = idx;
+  return idx;
+}
+
 uint32_t texture_for_map(uint32_t m) {
   Scoped timer(kTexture);
   const gx::GxState& g = gx::render_state();
@@ -1260,8 +1533,10 @@ uint32_t texture_for_map(uint32_t m) {
       lh = std::max(1u, lh / 2);
     }
   }
+  bool patch = false;
   if (v.gpu_tex)
-    if (CopyTex* ct = copy_for_texture(addr, w, h, fmt, levels, pal, bytes)) {
+    if (CopyTex* ct = copy_for_texture(addr, w, h, fmt, levels, pal, bytes, &patch)) {
+      v.tex_copy = true;
       const uint32_t r = copy_texture_desc(*ct, fmt, mode0, mode1, addr, pal ? tlut : nullptr, tlut_fmt, pal_hash);
       float ox = 0, oy = 0;
       if (v.scale > 1 && map_offset_tap(g, m, ox, oy)) {
@@ -1275,6 +1550,7 @@ uint32_t texture_for_map(uint32_t m) {
       return r;
     }
   const uint8_t* src = gx::hooks().mem(addr);
+  if (patch) return patched_texture(addr, w, h, bytes, mode0, mode1);
   Texture& t = v.textures[key];
   if (!t.im.img) {
     t.w = w;
@@ -1289,12 +1565,15 @@ uint32_t texture_for_map(uint32_t m) {
   t.used = v.xfb_copies;  // (the memo above only answers within a frame this has run in)
   if (t.checked != v.frame) {
     const uint64_t q0 = __rdtsc();
-    uint64_t hh = hash64(src, bytes);
+    const uint64_t quick = quick_hash(src, bytes);
+    const bool changed = quick != t.quick || t.checked == ~0ull;
+    const uint64_t hh = changed ? hash64(src, bytes) : t.hash;
+    t.quick = quick;
     const uint64_t q1 = __rdtsc();
     v.tex_hash_s += double(q1 - q0);  // TSC ticks until the 5 s line converts them
     v.tex_hash_bytes += bytes;
     ++v.tex_hashes;
-    if (hh != t.hash || t.checked == ~0ull) {
+    if (changed) {
       t.hash = hh;
       if (v.prompts_on) {
         t.prompt = prompts::kind_of(hh, fmt, w, h, levels);
@@ -1328,14 +1607,7 @@ uint32_t texture_for_map(uint32_t m) {
   const uint32_t idx = alloc_desc();
   if (idx == 0xFFFF) return 0xFFFF;
   VkDescriptorImageInfo ii{sampler(mode0, mode1, true, fx_s), t.im.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-  VkWriteDescriptorSet w2{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-  w2.dstSet = v.set;
-  w2.dstBinding = 2;
-  w2.dstArrayElement = idx;
-  w2.descriptorCount = 1;
-  w2.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-  w2.pImageInfo = &ii;
-  vkUpdateDescriptorSets(v.dev, 1, &w2, 0, nullptr);
+  set_desc(idx, ii, t.im);
   t.desc[skey] = idx;
   return remember(&t, addr, bytes, idx);
 }
@@ -1365,7 +1637,7 @@ bool blend_reads_src_alpha(uint32_t blend) {
 }
 
 // dst_alpha: destination alpha on for this draw (the EFB alpha is the shader's constant, not blended).
-constexpr uint32_t kSpecWords = 74;  // gx_uber.frag constant ids 0-73
+constexpr uint32_t kSpecWords = 75;  // gx_uber.frag constant ids 0-74
 
 uint64_t pipeline_key(uint32_t topo, uint32_t blend, bool efb_alpha, bool gbuf, bool normals, bool dst_alpha) {
   return uint64_t(topo) | uint64_t(blend & 0xFFFF) << 2 | uint64_t(efb_alpha) << 18 | uint64_t(gbuf) << 19 |
@@ -1450,6 +1722,11 @@ VkPipeline make_pipeline(uint64_t key, const uint32_t* spec) {
       cb.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
       cb.alphaBlendOp = VK_BLEND_OP_ADD;
     }
+    // One / zero, the game's usual way to draw without blending: said so, the graphics card need not read the target.
+    if (cb.srcColorBlendFactor == VK_BLEND_FACTOR_ONE && cb.dstColorBlendFactor == VK_BLEND_FACTOR_ZERO &&
+        cb.srcAlphaBlendFactor == VK_BLEND_FACTOR_ONE && cb.dstAlphaBlendFactor == VK_BLEND_FACTOR_ZERO &&
+        cb.colorBlendOp == VK_BLEND_OP_ADD)
+      cb.blendEnable = VK_FALSE;
   } else if (logic_on && ((blend >> 12) & 15) != 3) {
     log_once(0x7E300000ull | ((blend >> 12) & 15), LogLevel::Warn, "renderer: logic op %u drawn as copy",
              (blend >> 12) & 15);
@@ -1561,6 +1838,22 @@ void spec_words(const uint32_t* bp, const uint32_t* tex, uint32_t shadow, uint32
   w[72] = (bp[0x43] & 7) | shadow << 8;
   for (uint32_t m = 0; m < 8; ++m)
     if ((maps >> m & 1) && (tex[m] & 0xFFFF) != 0xFFFF) w[73] |= 1u << m;
+  // The coordinate's size (BP 0x30 / 0x31 + 2 * coord) against the texture's, as the shader would compare them: nearly
+  // always the same, and asking for a texture's size costs about as much as reading it.
+  auto same_size = [&](uint32_t m, uint32_t coord) {
+    if (!(w[73] >> m & 1)) return false;
+    const auto& z = v.desc_size[tex[m] & 0xFFFF];
+    const uint32_t sx = std::max(1u, tex[m] >> 16 & 0xFF), sy = tex[m] >> 24 ? tex[m] >> 24 : sx;
+    return z.w && z.w / sx == (bp[0x30 + 2 * coord] & 0xFFFF) + 1 && z.h / sy == (bp[0x31 + 2 * coord] & 0xFFFF) + 1;
+  };
+  for (uint32_t s = 0; s < stages; ++s) {
+    const uint32_t ord = bp[0x28 + s / 2] >> ((s & 1) ? 12 : 0);
+    if ((ord & 0x40) && same_size(ord & 7, ord >> 3 & 7)) w[74] |= 1u << s;
+  }
+  for (uint32_t i = 0; i < nind; ++i) {
+    const uint32_t r = bp[0x27] >> (6 * i);
+    if (same_size(r & 7, r >> 3 & 7)) w[74] |= 0x10000u << i;
+  }
   static const uint32_t salt = [] {  // SHSM_SPEC_SALT=n: past the driver's own cache, to time first compiles
     const char* e = std::getenv("SHSM_SPEC_SALT");
     return e ? uint32_t(std::atoi(e)) << 8 : 0u;
@@ -1683,46 +1976,46 @@ void spec_shutdown() {
 }
 
 // ---- draws -------------------------------------------------------------------------------------
-void build_indices(uint8_t prim, uint32_t base, uint32_t n, uint32_t& topo) {
-  auto& I = v.indices;
-  I.clear();
+// Writes the indices of a primitive to `o` (in order, up to two more words than it returns, never above 3 * n).
+uint32_t put_indices(uint8_t prim, uint32_t base, uint32_t n, uint32_t* const start) {
+  uint32_t* o = start;
+  auto six = [&](uint32_t at, __m256i shape) {  // two triangles
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(o), _mm256_add_epi32(_mm256_set1_epi32(int32_t(at)), shape));
+    o += 6;
+  };
+  auto put = [&](uint32_t a, uint32_t b, uint32_t c) { o[0] = a, o[1] = b, o[2] = c, o += 3; };
   switch (prim) {
     case 0x80: case 0x88:  // quads
-      topo = 0;
-      for (uint32_t i = 0; i + 3 < n; i += 4) I.insert(I.end(), {base + i, base + i + 1, base + i + 2, base + i, base + i + 2, base + i + 3});
+      for (uint32_t i = 0; i + 3 < n; i += 4) six(base + i, _mm256_setr_epi32(0, 1, 2, 0, 2, 3, 0, 0));
       break;
     case 0x90:
-      topo = 0;
-      for (uint32_t i = 0; i + 2 < n; i += 3) I.insert(I.end(), {base + i, base + i + 1, base + i + 2});
+      for (uint32_t i = 0; i + 2 < n; i += 3) put(base + i, base + i + 1, base + i + 2);
       break;
-    case 0x98:  // strip: keep the winding of the first triangle
-      topo = 0;
-      for (uint32_t i = 0; i + 2 < n; ++i) {
-        if (i & 1) I.insert(I.end(), {base + i + 1, base + i, base + i + 2});
-        else I.insert(I.end(), {base + i, base + i + 1, base + i + 2});
-      }
+    case 0x98: {  // strip: keep the winding of the first triangle
+      uint32_t i = 0;
+      for (; i + 3 < n; i += 2) six(base + i, _mm256_setr_epi32(0, 1, 2, 2, 1, 3, 0, 0));
+      if (i + 2 < n) put(base + i, base + i + 1, base + i + 2);
       break;
+    }
     case 0xA0:
-      topo = 0;
-      for (uint32_t i = 1; i + 1 < n; ++i) I.insert(I.end(), {base, base + i, base + i + 1});
+      for (uint32_t i = 1; i + 1 < n; ++i) put(base, base + i, base + i + 1);
       break;
     case 0xA8:
-      topo = 1;
-      for (uint32_t i = 0; i + 1 < n; i += 2) I.insert(I.end(), {base + i, base + i + 1});
+      for (uint32_t i = 0; i + 1 < n; i += 2) *o++ = base + i, *o++ = base + i + 1;
       break;
     case 0xB0:
-      topo = 1;
-      for (uint32_t i = 0; i + 1 < n; ++i) I.insert(I.end(), {base + i, base + i + 1});
+      for (uint32_t i = 0; i + 1 < n; ++i) *o++ = base + i, *o++ = base + i + 1;
       break;
     default:
-      topo = 2;
-      for (uint32_t i = 0; i < n; ++i) I.push_back(base + i);
+      for (uint32_t i = 0; i < n; ++i) *o++ = base + i;
       break;
   }
+  return uint32_t(o - start);
 }
+uint32_t topology(uint8_t prim) { return prim < 0xA8 ? 0 : prim < 0xB8 ? 1 : 2; }
 
 struct Push {
-  uint32_t xf_base, bp_base, flags, efb_w, efb_h;
+  uint32_t xf_base, flags, efb_w, efb_h;
   uint32_t tex[8];
   uint32_t rt_light;  // gx_common.glsl
   uint32_t rt_mat;    // gx_common.glsl
@@ -2120,7 +2413,44 @@ uint32_t shadow_role(const gx::GxState& g, uint32_t stages, const uint32_t* tex)
   return other;
 }
 
+// Adds the draw to the open one, when nothing but its vertices is new.
+bool extend_draw(const gx::Draw& d) {
+  if (v.state_new || !v.open.n || !v.rendering || d.vat != v.open.vat || (d.primitive < 0xA8) != v.open.tri) return false;
+  if (topology(d.primitive) != v.open.topo) return false;
+  const VkDeviceSize vbytes = VkDeviceSize(d.count) * sizeof(HostVertex);
+  // the ring's next bytes must follow the open draw's, with room for the most indices a primitive can make
+  if (v.vtx.used != v.open.vend || v.idx.used != v.open.iend || v.open.vend + vbytes > v.vtx.hi ||
+      v.open.iend + VkDeviceSize(d.count) * 12 > v.idx.hi)
+    return false;
+  {
+    Scoped timer(kVertex);
+    // (only full-screen quads are moved)
+    const bool moved = v.scale > 1 && v.fill_edge && (d.primitive & 0xF8) == 0x80 && d.count == 4;
+    if (moved || !load_more_vertices(d, reinterpret_cast<HostVertex*>(v.vtx.map + v.open.vend))) {
+      v.verts.clear();
+      load_vertices(d, v.verts);
+      if (moved) fill_from_edge(gx::render_state(), d);
+      std::memcpy(v.vtx.map + v.open.vend, v.verts.data(), vbytes);
+    }
+  }
+  const uint32_t n = put_indices(d.primitive, v.open.verts, d.count, reinterpret_cast<uint32_t*>(v.idx.map + v.open.iend));
+  v.vtx.used = v.open.vend += vbytes;
+  v.idx.used = v.open.iend += VkDeviceSize(n) * 4;
+  v.open.verts += d.count;
+  v.open.n += n;
+  ++v.stats.draws;
+  v.stats.vertices += d.count;
+  return true;
+}
+
 void on_draw(const gx::Draw& d) {
+  if (extend_draw(d)) return;
+  close_draw();
+  if (v.draws_in_cmd >= Vk::kEarlyDraws && v.recording) {
+    LARGE_INTEGER q;
+    if (v.early_qpc) QueryPerformanceCounter(&q);
+    if (!v.early_qpc || q.QuadPart - v.cmd_qpc >= v.early_qpc) submit_early();
+  }
   const gx::GxState& g = gx::render_state();
   uint32_t gen = g.bp[0x00], cull = (gen >> 14) & 3;
   bool tri = d.primitive < 0xA8;
@@ -2155,14 +2485,26 @@ void on_draw(const gx::Draw& d) {
   Push pc{};
   for (uint32_t m = 0; m < 8; ++m) pc.tex[m] = 0xFFFF;
   uint32_t stages = ((gen >> 10) & 0xF) + 1;
-  for (uint32_t s = 0; s < stages; ++s) {
-    uint32_t r = g.bp[0x28 + s / 2] >> ((s & 1) ? 12 : 0);
-    uint32_t m = r & 7;
-    if ((r & 0x40) && pc.tex[m] == 0xFFFF) pc.tex[m] = texture_for_map(m);
-  }
-  for (uint32_t i = 0; i < nind && i < 4; ++i) {  // indirect texture maps (BP 0x27)
-    uint32_t m = (g.bp[0x27] >> (6 * i)) & 7;
-    if (pc.tex[m] == 0xFFFF) pc.tex[m] = texture_for_map(m);
+  // The last draw's textures again while the registers, palettes, copies and the frame are the same. Not with an
+  // EFB copy among them: those lookups have side effects and depend on the matrices (map_offset_tap).
+  const bool same_tex = v.merge && !v.bp_new && v.same_tex.ok && v.same_tex.frame == v.frame && v.same_tex.epoch == v.tex_epoch;
+  if (same_tex) {
+    std::memcpy(pc.tex, v.same_tex.tex, sizeof pc.tex);
+  } else {
+    v.tex_copy = false;
+    for (uint32_t s = 0; s < stages; ++s) {
+      uint32_t r = g.bp[0x28 + s / 2] >> ((s & 1) ? 12 : 0);
+      uint32_t m = r & 7;
+      if ((r & 0x40) && pc.tex[m] == 0xFFFF) pc.tex[m] = texture_for_map(m);
+    }
+    for (uint32_t i = 0; i < nind && i < 4; ++i) {  // indirect texture maps (BP 0x27)
+      uint32_t m = (g.bp[0x27] >> (6 * i)) & 7;
+      if (pc.tex[m] == 0xFFFF) pc.tex[m] = texture_for_map(m);
+    }
+    v.same_tex.ok = !v.tex_copy && !v.soft_fx && !v.rt_on;
+    std::memcpy(v.same_tex.tex, pc.tex, sizeof pc.tex);
+    v.same_tex.frame = v.frame;
+    v.same_tex.epoch = v.tex_epoch;
   }
 
   v.verts.clear();
@@ -2172,9 +2514,10 @@ void on_draw(const gx::Draw& d) {
   }
   if (v.scale > 1 && v.fill_edge) fill_from_edge(g, d);
   Scoped rec(kRecord);
-  uint32_t topo;
+  const uint32_t topo = topology(d.primitive);
   VkDeviceSize vbytes = v.verts.size() * sizeof(HostVertex);
-  build_indices(d.primitive, 0, d.count, topo);
+  v.indices.resize(size_t(d.count) * 3);
+  v.indices.resize(put_indices(d.primitive, 0, d.count, v.indices.data()));
   if (v.indices.empty()) return;
   if (rt_kind) pc.rt_light = rt::light_slot(g.xf);
   uint32_t mtx_slot = 255;  // reflections: the draw's position matrix slot (rt::scene_add)
@@ -2215,7 +2558,7 @@ void on_draw(const gx::Draw& d) {
   // Reserve all ring space of this draw together: a flush inside a later reservation would reset
   // the rings under the earlier ones.
   if (!fits_stride(v.vtx, vbytes, sizeof(HostVertex)) || !fits(v.idx, v.indices.size() * 4, 4) ||
-      !fits(v.xf, kXfWords * 4, 16) || !fits(v.bp, kBpWords * 4, 16)) {
+      !fits(v.xf, kXfWords * 4, 16) || !fits(v.bp, kBpWords * 4, kBpAlign)) {
     ++v.waits[kWaitRings];
     flush();
   }
@@ -2223,18 +2566,19 @@ void on_draw(const gx::Draw& d) {
   VkDeviceSize ioff = ring(v.idx, v.indices.size() * 4, 4);
   if (v.xf_dirty) {
     VkDeviceSize o = ring(v.xf, kXfWords * 4, 16);
-    std::memcpy(v.xf.map + o, g.xf, kXfWords * 4);
+    uint8_t* to = v.xf.map + o;
+    for (const auto& part : kXfParts) {
+      std::memcpy(to, g.xf + part[0], part[1] * 4);
+      to += part[1] * 4;
+    }
     v.xf_base = uint32_t(o / 4);
     v.xf_dirty = false;
   }
-  uint32_t bpw[kBpWords];
-  std::memcpy(bpw, g.bp, 0x100 * 4);
-  std::memcpy(bpw + 0x100, g.konst, 8 * 4);
-  if (!v.have_bp || std::memcmp(bpw, v.last_bp, sizeof bpw)) {
-    VkDeviceSize o = ring(v.bp, sizeof bpw, 16);
-    std::memcpy(v.bp.map + o, bpw, sizeof bpw);
-    std::memcpy(v.last_bp, bpw, sizeof bpw);
-    v.bp_base = uint32_t(o / 4);
+  if (!v.have_bp || v.bp_new) {
+    VkDeviceSize o = ring(v.bp, kBpWords * 4, kBpAlign);
+    std::memcpy(v.bp.map + o, g.bp, 0x100 * 4);
+    std::memcpy(v.bp.map + o + 0x100 * 4, g.konst, 8 * 4);
+    v.bp_off = uint32_t(o);
     v.have_bp = true;
   }
   std::memcpy(v.vtx.map + voff, v.verts.data(), vbytes);
@@ -2253,10 +2597,11 @@ void on_draw(const gx::Draw& d) {
     vkCmdBindIndexBuffer(v.cmd, v.idx.buf, 0, VK_INDEX_TYPE_UINT32);
     v.last_pipe = VK_NULL_HANDLE;
     v.last_sc = {{-1, -1}, {0, 0}};
-    v.last_cull = v.last_z = ~0u;
+    v.last_cull = v.last_z = v.last_bp_off = ~0u;
     v.dyn_valid = true;
   }
-  const uint32_t shadow = v.shadow_depth ? shadow_role(g, stages, pc.tex) : 0;
+  const uint32_t shadow = !v.shadow_depth ? 0 : same_tex ? v.same_tex.shadow : shadow_role(g, stages, pc.tex);
+  v.same_tex.shadow = shadow;
   pc.flags |= shadow << 12;  // gx_common.glsl kShadowShift
   const bool efb_alpha = (g.bp[0x43] & 7) == 1;
   bool dst_a = false;
@@ -2291,7 +2636,18 @@ void on_draw(const gx::Draw& d) {
       ++v.n_z_clamp;
     }
   }
-  VkPipeline pipe = draw_pipeline(pipeline_key(topo, g.bp[0x41], efb_alpha, v.gbuf, rt_kind != 0, dst_a), g.bp, pc.tex, shadow);
+  const uint64_t pkey = pipeline_key(topo, g.bp[0x41], efb_alpha, v.gbuf, rt_kind != 0, dst_a);
+  VkPipeline pipe = v.same_pipe.pipe;
+  if (!v.merge || !pipe || v.bp_new || v.same_pipe.key != pkey || v.same_pipe.shadow != shadow || std::memcmp(v.same_pipe.tex, pc.tex, sizeof pc.tex)) {
+    const uint64_t general = g_spec.general;
+    pipe = draw_pipeline(pkey, g.bp, pc.tex, shadow);
+    v.same_pipe.key = pkey;
+    std::memcpy(v.same_pipe.tex, pc.tex, sizeof pc.tex);
+    v.same_pipe.shadow = shadow;
+    v.same_pipe.pipe = g_spec.general == general ? pipe : VK_NULL_HANDLE;  // not while its own is compiling
+  } else {
+    ++g_spec.special;
+  }
   if (pipe != v.last_pipe) {
     vkCmdBindPipeline(v.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     v.last_pipe = pipe;
@@ -2328,20 +2684,34 @@ void on_draw(const gx::Draw& d) {
     v.last_z = z & 0x1F;
   }
   pc.xf_base = v.xf_base;
-  pc.bp_base = v.bp_base;
+  if (v.bp_off != v.last_bp_off) {
+    vkCmdBindDescriptorSets(v.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, v.layout, 1, 1, &v.bset, 1, &v.bp_off);
+    v.last_bp_off = v.bp_off;
+  }
   pc.efb_w = kEfbW;
   pc.efb_h = kEfbH;
   vkCmdPushConstants(v.cmd, v.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
-  // The rings stay bound at offset 0: the draw's place in them is its first index / vertex.
-  vkCmdDrawIndexed(v.cmd, uint32_t(v.indices.size()), 1, uint32_t(ioff / 4), int32_t(voff / sizeof(HostVertex)), 0);
+  v.open.n = uint32_t(v.indices.size());  // recorded by close_draw
+  v.open.first = uint32_t(ioff / 4);
+  v.open.base = int32_t(voff / sizeof(HostVertex));
+  v.open.verts = d.count;
+  v.open.topo = topo;
+  v.open.vat = d.vat;
+  v.open.tri = tri;
+  v.open.vend = voff + vbytes;
+  v.open.iend = ioff + v.indices.size() * 4;
+  if (g_split.mode == 2) {
+    char b[160];
+    std::snprintf(b, sizeof b, "%u verts, %u stages, %u ind, alpha test %06X, blend %06X, z %02X, tex %d %d %d %d", d.count, stages, nind,
+                  g.bp[0xF3], g.bp[0x41], g.bp[0x40] & 0x1F, int(int16_t(pc.tex[0])), int(int16_t(pc.tex[1])), int(int16_t(pc.tex[2])), int(int16_t(pc.tex[3])));
+    g_split.note[g_split.copy << 16 | std::min(g_split.draw, 0xFFF0u)] = b;
+  }
+  v.bp_new = false;
+  // (A lookup that answers with an EFB copy answers the same until a register, palette or copy changes.)
+  v.state_new = !v.merge || v.rt_on;
   ++v.stats.draws;
   v.stats.vertices += d.count;
   v.native_ok = v.depth_ok = false;
-  if (++v.draws_in_cmd >= Vk::kEarlyDraws && v.draws_in_cmd % Vk::kEarlyDraws == 0) {
-    LARGE_INTEGER q;
-    if (v.early_qpc) QueryPerformanceCounter(&q);
-    if (!v.early_qpc || q.QuadPart - v.cmd_qpc >= v.early_qpc) submit_early();
-  }
 }
 
 // ---- EFB copies --------------------------------------------------------------------------------
@@ -2353,7 +2723,31 @@ void write_xfb(const uint32_t* px, uint32_t w, uint32_t h, uint32_t dest, uint32
     uint32_t sy = std::min(h - 1, y * yscale / 256);
     const uint32_t* row = px + size_t(sy) * w;
     uint8_t* o = gx::hooks().mem(dest + y * stride);
-    for (uint32_t x = 0; x < w; x += 2) {
+    uint32_t x = 0;
+    // Eight pixels at a time, the same sums as below (they stay within 16 to 240: nothing to clamp).
+    const __m256i low = _mm256_set1_epi32(255), half = _mm256_set1_epi32(128);
+    auto weigh = [](__m256i r, __m256i g, __m256i b, __m256i kr, __m256i kg, __m256i kb) {
+      return _mm256_add_epi32(_mm256_mullo_epi32(r, kr), _mm256_add_epi32(_mm256_mullo_epi32(g, kg), _mm256_mullo_epi32(b, kb)));
+    };
+    auto pair = [](__m256i c) { return _mm256_srli_epi32(_mm256_add_epi32(c, _mm256_shuffle_epi32(c, 0xB1)), 1); };
+    for (; x + 8 <= w; x += 8) {
+      const __m256i p = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row + x));
+      const __m256i r = _mm256_and_si256(p, low), g = _mm256_and_si256(_mm256_srli_epi32(p, 8), low),
+                    b = _mm256_and_si256(_mm256_srli_epi32(p, 16), low);
+      const __m256i luma = _mm256_add_epi32(
+          _mm256_srli_epi32(_mm256_add_epi32(weigh(r, g, b, _mm256_set1_epi32(66), _mm256_set1_epi32(129), _mm256_set1_epi32(25)), half), 8),
+          _mm256_set1_epi32(16));
+      // U in the even places, V in the odd ones, both from the pair's mean
+      const __m256i uv = _mm256_add_epi32(
+          _mm256_srai_epi32(_mm256_add_epi32(weigh(pair(r), pair(g), pair(b), _mm256_set1_epi64x(int64_t(112ull << 32 | uint32_t(-38))),
+                                                   _mm256_set1_epi64x(int64_t(uint64_t(uint32_t(-94)) << 32 | uint32_t(-74))),
+                                                   _mm256_set1_epi64x(int64_t(uint64_t(uint32_t(-18)) << 32 | 112u))), half), 8),
+          half);
+      const __m256i two = _mm256_or_si256(luma, _mm256_slli_epi32(uv, 8));
+      const __m256i out = _mm256_permute4x64_epi64(_mm256_packus_epi32(two, two), 0x08);
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(o + 2 * x), _mm256_castsi256_si128(out));
+    }
+    for (; x < w; x += 2) {
       uint32_t a = row[x], b = row[std::min(x + 1, w - 1)];
       int r0 = a & 255, g0 = (a >> 8) & 255, b0 = (a >> 16) & 255;
       int r1 = b & 255, g1 = (b >> 8) & 255, b1 = (b >> 16) & 255;
@@ -2506,7 +2900,8 @@ Image make_general_image(uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags u
 
 // The copy texture a texture lookup can use instead of guest memory (nullptr: use guest memory;
 // pending copies the lookup overlaps are resolved first).
-CopyTex* copy_for_texture(uint32_t addr, uint32_t w, uint32_t h, uint32_t fmt, uint32_t levels, bool pal, uint32_t bytes) {
+// patch: set, with no wait, when patched_texture can answer instead.
+CopyTex* copy_for_texture(uint32_t addr, uint32_t w, uint32_t h, uint32_t fmt, uint32_t levels, bool pal, uint32_t bytes, bool* patch) {
   if (v.inflight && v.inflight->done.load(std::memory_order_acquire)) reap_done();  // no wait: it is served
   auto it = v.copytex.find(copy_key(addr, w, h));
   CopyTex* ct = it == v.copytex.end() ? nullptr : &it->second;
@@ -2515,14 +2910,37 @@ CopyTex* copy_for_texture(uint32_t addr, uint32_t w, uint32_t h, uint32_t fmt, u
   bool compat = ct && levels == 1 && tb && tb == copy_bits(ct->cfmt) && ct->stride == block_row_bytes(tb, w) &&
                 ct->bytes == bytes;
   if (compat && ct->pending) return ct;
+  if (v.patch && fmt == 6 && levels == 1 && v.gpu_tex == 1 && !v.rt_on && !v.mat_on &&
+      (v.patch_tex.size() < 64 || v.patch_tex.count(copy_key(addr, w, h)))) {
+    uint32_t n = 0;
+    bool all = true;
+    auto look = [&](const PendingCopy& p) {
+      if (addr < p.dest + p.bytes && p.dest < addr + bytes) ++n, all &= p.tiled && !p.efb;
+    };
+    for (const PendingCopy& p : v.pending) look(p);
+    for (const Batch* b : v.batches)
+      for (const PendingCopy& p : b->copies) look(p);
+    if (n && all) {
+      *patch = true;
+      return nullptr;
+    }
+  }
+  auto why = [&](const PendingCopy& p) {  // SHSM_GPU_SPLIT: which lookups wait for the graphics card
+    if (g_split.mode)
+      log_once(0x7E980000ull ^ uint64_t(addr) << 20 ^ uint64_t(w) << 8 ^ h ^ uint64_t(fmt) << 52, LogLevel::Info,
+               "gpu split: texture 0x%08X %ux%u format %u, %u levels%s waits for the copy 0x%08X %ux%u format %X, stride %u%s", addr, w, h,
+               fmt, levels, pal ? ", palette" : "", p.dest, p.w, p.h, p.fmt, p.stride, p.half ? ", half" : "");
+  };
   for (const PendingCopy& p : v.pending)
     if (addr < p.dest + p.bytes && p.dest < addr + bytes) {
+      why(p);
       resolve_all(kWaitSample);
       break;
     }
   for (size_t bi = 0; bi < v.batches.size(); ++bi) {  // copies on their way to guest memory
     bool hit = false;
-    for (const PendingCopy& p : v.batches[bi]->copies) hit |= addr < p.dest + p.bytes && p.dest < addr + bytes;
+    for (const PendingCopy& p : v.batches[bi]->copies)
+      if (addr < p.dest + p.bytes && p.dest < addr + bytes) why(p), hit = true;
     if (hit) {
       ++v.waits[kWaitSample];
       drain_completions();
@@ -2678,14 +3096,7 @@ uint32_t copy_texture_desc(CopyTex& ct, uint32_t tfmt, uint32_t mode0, uint32_t 
   const uint32_t idx = alloc_desc();
   if (idx == 0xFFFF) return 0xFFFF;
   VkDescriptorImageInfo ii{sampler(mode0, mode1), d.im.view, VK_IMAGE_LAYOUT_GENERAL};
-  VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-  w.dstSet = v.set;
-  w.dstBinding = 2;
-  w.dstArrayElement = idx;
-  w.descriptorCount = 1;
-  w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-  w.pImageInfo = &ii;
-  vkUpdateDescriptorSets(v.dev, 1, &w, 0, nullptr);
+  set_desc(idx, ii, d.im);
   d.desc[skey] = idx;
   return idx | scale_bits;
 }
@@ -3022,7 +3433,7 @@ bool frame_handover(VkDeviceSize off, uint32_t w, uint32_t h, uint32_t dest, uin
     r->used = r->lo;
   }
   v.rb_used = v.readback.lo;
-  v.xf_dirty = true;
+  v.xf_dirty = v.state_new = true;
   v.have_bp = false;
   ++v.n_handed;
   return true;
@@ -3152,7 +3563,7 @@ void efb_clear(const gx::GxState& g, uint32_t sx, uint32_t sy, uint32_t w, uint3
     // the draw path sets its pipeline, scissor and depth / cull state again (its viewport stays)
     v.last_pipe = VK_NULL_HANDLE;
     v.last_sc = {{-1, -1}, {0, 0}};
-    v.last_cull = v.last_z = ~0u;
+    v.last_cull = v.last_z = v.last_bp_off = ~0u;
     ++v.n_masked_drawn;
   } else if ((blend >> 3) & 1 || (blend >> 4) & 1) {
     ca[n].aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -3186,6 +3597,7 @@ void on_efb_copy(uint32_t c) {
   if (v.prev_efb_copy) v.prev_efb_copy(c);
   const gx::GxState& g = gx::render_state();
   ++v.stats.efb_copies;
+  v.state_new = true;
   ++v.tex_epoch;  // a copy can change what a texture lookup at its address answers
   if (v.world == 1) world_end();  // a copy ends the world pass: the AO belongs in what it copies
   const bool shadow_pass = v.shadow_casters != 0 && !((c >> 14) & 1);  // SHSM_SHADOW_DEPTH: what was drawn is depth
@@ -3221,6 +3633,7 @@ void on_efb_copy(uint32_t c) {
   VkDeviceSize toff = off + ((esz + 255) & ~VkDeviceSize(255));
   begin_cmd();
   end_rendering();
+  split_mark(g_split.copy << 16 | kSplitDraws);
   barrier(v.efb_color.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
           VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
           VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
@@ -3522,7 +3935,19 @@ void on_efb_copy(uint32_t c) {
           VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
           VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
           VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT);
-  if (clear) efb_clear(g, sx, sy, w, h);
+  if (g_split.mode) {
+    char b[96];
+    std::snprintf(b, sizeof b, "%ux%u at %u,%u fmt %X%s%s, %s", w, h, sx, sy, fmt, half ? " half" : "", depth ? " depth" : "",
+                  to_xfb ? "picture" : v.copytex.empty() ? "" : "texture");
+    split_mark(g_split.copy << 16 | kSplitCopy);
+    g_split.note[g_split.copy << 16 | kSplitCopy] = b;
+  }
+  if (clear) {
+    efb_clear(g, sx, sy, w, h);
+    if (g_split.mode) end_rendering(), split_mark(g_split.copy << 16 | kSplitClear);
+  }
+  ++g_split.copy;
+  g_split.draw = 0;
 
   if (!to_xfb) {
     v.pending.push_back({off, toff, w, h, fmt, dest, stride, block_rows(cbits ? cbits : 16, th) * stride, row_bytes, rows,
@@ -3543,6 +3968,7 @@ void on_efb_copy(uint32_t c) {
   } else {
     resolve_all(kWaitXfb);
   }
+  split_frame();
   evict_textures();
   hd_frame();
   log_once(0x7E900000ull | (dest >> 8), LogLevel::Info, "renderer: XFB copy %ux%u at (%u,%u) to 0x%08X", w, h, sx, sy, dest);
@@ -3585,8 +4011,8 @@ void on_efb_copy(uint32_t c) {
       k += std::snprintf(buf + k, sizeof buf - k, " %s %.2f ms", kTimerName[i], n ? tsc_seconds(double(g_time[i])) * 1000.0 / n : 0.0);
       g_time[i] = 0;
     }
-    k += std::snprintf(buf + k, sizeof buf - k, " | GPU %.2f ms, %.0f draws per copy (%llu submits, %llu early)",
-                       n ? v.gpu_ms / n : 0.0, n ? double(v.stats.draws - v.draws_logged) / n : 0.0,
+    k += std::snprintf(buf + k, sizeof buf - k, " | GPU %.2f ms, %.0f draws per copy (%.0f recorded, %llu submits, %llu early)",
+                       n ? v.gpu_ms / n : 0.0, n ? double(v.stats.draws - v.draws_logged) / n : 0.0, n ? double(v.n_vk_draws) / n : 0.0,
                        (unsigned long long)v.stats.submits, (unsigned long long)v.early_submits);
     uint64_t frames = v.xfb_copies - g_last_xfb;
     k += std::snprintf(buf + k, sizeof buf - k, " | GPU waits per XFB copy %.2f (",
@@ -3715,6 +4141,7 @@ void on_efb_copy(uint32_t c) {
     g_last_submits = v.stats.submits;
     v.gpu_ms = 0;
     v.draws_logged = v.stats.draws;
+    v.n_vk_draws = 0;
     log_write(LogLevel::Info, "%s", buf);
     last = now;
     last_frames = v.stats.efb_copies;
@@ -3863,6 +4290,7 @@ bool renderer_init(std::string* err) {
   f12.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
   f12.scalarBlockLayout = VK_TRUE;
   VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+  f2.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;  // the texture table, by push constants
   f2.pNext = &f12;
   VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
   dci.pNext = &f2;
@@ -4019,25 +4447,24 @@ bool renderer_init(std::string* err) {
   }
 
   // descriptors: XF ring, BP ring, bindless textures
-  VkDescriptorSetLayoutBinding b[3]{};
+  VkDescriptorSetLayoutBinding b[2]{};
   b[0] = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-  b[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
   // compute: ray-traced effects shade what rays hit from the same table (gpu/rt.cpp)
-  b[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxTextures, VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
+  b[1] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxTextures, VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
           nullptr};
-  VkDescriptorBindingFlags bf[3] = {0, 0,
+  VkDescriptorBindingFlags bf[2] = {0,
                                     VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
                                         VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT};
   VkDescriptorSetLayoutBindingFlagsCreateInfo bfi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
-  bfi.bindingCount = 3;
+  bfi.bindingCount = 2;
   bfi.pBindingFlags = bf;
   VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
   dli.pNext = &bfi;
   dli.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-  dli.bindingCount = 3;
+  dli.bindingCount = 2;
   dli.pBindings = b;
   VKCHECK(vkCreateDescriptorSetLayout(v.dev, &dli, nullptr, &v.dsl));
-  VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxTextures}};
+  VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxTextures}};
   VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   dpi.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
   dpi.maxSets = 1;
@@ -4049,10 +4476,30 @@ bool renderer_init(std::string* err) {
   dsa.descriptorSetCount = 1;
   dsa.pSetLayouts = &v.dsl;
   VKCHECK(vkAllocateDescriptorSets(v.dev, &dsa, &v.set));
+  {  // the draw's registers, bound at their place in the ring
+    const VkDescriptorSetLayoutBinding ub{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo uli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    uli.bindingCount = 1;
+    uli.pBindings = &ub;
+    VKCHECK(vkCreateDescriptorSetLayout(v.dev, &uli, nullptr, &v.bdsl));
+    const VkDescriptorPoolSize us{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1};
+    VkDescriptorPoolCreateInfo upi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    upi.maxSets = 1;
+    upi.poolSizeCount = 1;
+    upi.pPoolSizes = &us;
+    VkDescriptorPool upool;
+    VKCHECK(vkCreateDescriptorPool(v.dev, &upi, nullptr, &upool));
+    VkDescriptorSetAllocateInfo ua{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ua.descriptorPool = upool;
+    ua.descriptorSetCount = 1;
+    ua.pSetLayouts = &v.bdsl;
+    VKCHECK(vkAllocateDescriptorSets(v.dev, &ua, &v.bset));
+  }
+  const VkDescriptorSetLayout sets[2] = {v.dsl, v.bdsl};
   VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Push)};
   VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-  pli.setLayoutCount = 1;
-  pli.pSetLayouts = &v.dsl;
+  pli.setLayoutCount = 2;
+  pli.pSetLayouts = sets;
   pli.pushConstantRangeCount = 1;
   pli.pPushConstantRanges = &pcr;
   VKCHECK(vkCreatePipelineLayout(v.dev, &pli, nullptr, &v.layout));
@@ -4125,13 +4572,16 @@ bool renderer_init(std::string* err) {
                               "alpha updated keeps the other channel)");
   }
 
-  v.vtx = make_buffer(halves * kVertexRing, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-  v.idx = make_buffer(halves * kIndexRing, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
-  v.xf = make_buffer(halves * kXfRing, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-  v.bp = make_buffer(halves * kBpRing, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-  v.upload = make_buffer(halves * kUploadRing, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+  if (const char* e = std::getenv("SHSM_NEAR_RINGS")) v.near_rings = *e != '0';
+  v.vtx = make_buffer(halves * kVertexRing, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, false, true);
+  v.idx = make_buffer(halves * kIndexRing, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, false, true);
+  v.xf = make_buffer(halves * kXfRing, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false, true);
+  v.bp = make_buffer(halves * kBpRing, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, false, true);
+  v.upload = make_buffer(halves * kUploadRing, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+  if (const char* e = std::getenv("SHSM_COPY_PATCH")) v.patch = *e != '0', v.patch_check = *e == 'c';
   // readback ring: every texture copy of a frame until the next resolve (16 MB = 11 full-EFB copies)
-  v.readback = make_buffer(halves * (16u << 20), VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
+  v.readback = make_buffer(halves * (16u << 20), VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
   if (v.defer)  // each frame gets one half, of the usual size
     for (Buffer* r : {&v.vtx, &v.idx, &v.xf, &v.bp, &v.upload, &v.readback}) r->hi = r->size / 2;
   v.check = make_buffer(VkDeviceSize(kEfbW) * kEfbH * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
@@ -4237,6 +4687,8 @@ bool renderer_init(std::string* err) {
       ci.stage.pName = "main";
       ci.layout = v.tlayout;
       VKCHECK(vkCreateComputePipelines(v.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &v.tile_pipe));
+      ci.stage.module = shader(efb_untile_comp, sizeof efb_untile_comp);
+      VKCHECK(vkCreateComputePipelines(v.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &v.untile_pipe));
     }
     v.dec_pipe = comp(efb_decode_comp, sizeof efb_decode_comp);
     if (const char* e = std::getenv("SHSM_EFB_PAL")) v.pal_copies = std::atoi(e) != 0;
@@ -4263,13 +4715,13 @@ bool renderer_init(std::string* err) {
                 v.gpu_tex ? "" : ", but SHSM_EFB_GPU_TEX=0 keeps every copy lookup in guest memory");
     }
   }
-  VkDescriptorBufferInfo xi{v.xf.buf, 0, VK_WHOLE_SIZE}, bi{v.bp.buf, 0, VK_WHOLE_SIZE};
+  VkDescriptorBufferInfo xi{v.xf.buf, 0, VK_WHOLE_SIZE}, bi{v.bp.buf, 0, kBpWords * 4};
   VkWriteDescriptorSet wd[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
-  wd[0].dstSet = wd[1].dstSet = v.set;
-  wd[0].dstBinding = 0;
-  wd[1].dstBinding = 1;
+  wd[0].dstSet = v.set;
+  wd[1].dstSet = v.bset;
   wd[0].descriptorCount = wd[1].descriptorCount = 1;
-  wd[0].descriptorType = wd[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+  wd[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+  wd[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
   wd[0].pBufferInfo = &xi;
   wd[1].pBufferInfo = &bi;
   vkUpdateDescriptorSets(v.dev, 2, wd, 0, nullptr);
@@ -4388,6 +4840,7 @@ bool renderer_init(std::string* err) {
   static void (*prev_tmem)(uint32_t, uint32_t) = nullptr;
   prev_tmem = h.tmem_changed;
   h.tmem_changed = [](uint32_t off, uint32_t size) {  // TLUT / TMEM loads: palettes the memo keyed on
+    v.state_new = true;
     ++v.tex_epoch;
     ++v.tmem_gen;  // palette_hash
     if (prev_tmem) prev_tmem(off, size);
@@ -4450,7 +4903,15 @@ bool renderer_init(std::string* err) {
     g_sync_token = false;
     if (g_prev_tok) g_prev_tok(t, irq);
   };
-  h.xf_changed = [] { v.xf_dirty = true; };
+  h.xf_changed = [] { v.xf_dirty = v.state_new = true; };
+  h.cp_stored = [](uint32_t) { v.state_new = true; };
+  h.bp_stored = [](uint32_t r, bool konst) {
+    // not what only commands read: draw done, tokens, the copy's registers, TMEM loads, the write mask
+    if (!konst && ((r >= 0x45 && r <= 0x58) || (r >= 0x60 && r <= 0x67) || r == 0xFE)) return;
+    v.bp_new = v.state_new = true;
+  };
+  if (const char* e = std::getenv("SHSM_MERGE")) v.merge = *e != '0';
+  if (const char* e = std::getenv("SHSM_GPU_SPLIT")) g_split.mode = std::atoi(e);
   if (v.gpu_tex != 1)
     log_write(LogLevel::Info, "renderer: EFB copies to textures %s (SHSM_EFB_GPU_TEX)",
               v.gpu_tex ? "on the GPU, checked against the CPU path" : "through guest memory, one GPU wait each");

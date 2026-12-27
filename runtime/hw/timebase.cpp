@@ -42,7 +42,7 @@ void kick_clock(uint64_t tb_deadline) {
 // QueryPerformanceCounter (a kernel call on this machine: 22 % of the game thread at a
 // 1.6 kHz interrupt rate). The TSC rate is measured against QPC once at
 // start-up over ~20 ms; QPC stays the fallback when the measurement is implausible.
-uint64_t g_tsc0 = 0, g_tsc_hz = 0;
+uint64_t g_tsc0 = 0, g_tsc_hz = 0, g_tsc_scale = 0;
 std::atomic<bool> g_inited{false};
 
 void init() {
@@ -61,6 +61,12 @@ void init() {
     uint64_t hz = (t1 - t0) * uint64_t(g_freq.QuadPart) / uint64_t(q1.QuadPart - q0.QuadPart);
     if (hz > 500000000ull && hz < 10000000000ull) {  // 0.5 .. 10 GHz: plausible, use it
       g_tsc_hz = hz;
+      uint64_t scale = 0, rem = kTimebaseHz;  // 2^64 * kTimebaseHz / hz, a bit at a time
+      for (int i = 0; i < 64; ++i) {
+        rem <<= 1, scale <<= 1;
+        if (rem >= hz) rem -= hz, scale |= 1;
+      }
+      g_tsc_scale = scale;
       g_tsc0 = t0;
       g_qpc0 = q0;
     }
@@ -70,8 +76,9 @@ void init() {
 
 uint64_t host_tb() {
   if (g_tsc_hz) {
-    uint64_t d = __rdtsc() - g_tsc0, f = g_tsc_hz;
-    return (d / f) * kTimebaseHz + (d % f) * kTimebaseHz / f;
+    uint64_t high;
+    _umul128(__rdtsc() - g_tsc0, g_tsc_scale, &high);  // * kTimebaseHz / g_tsc_hz without a division
+    return high;
   }
   LARGE_INTEGER now;
   QueryPerformanceCounter(&now);

@@ -36,6 +36,8 @@ void run_device_ticks(CPU& c);
 void raise_irq(uint32_t bits);
 void clear_irq(uint32_t bits);
 uint32_t pending_irqs();
+// True while the game's handler for draw-sync tokens has no callback to call: it would only acknowledge (any thread).
+bool token_irq_unheard();
 std::string tick_debug_state();  // heartbeat line
 
 }  // namespace shsm::os

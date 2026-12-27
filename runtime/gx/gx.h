@@ -54,7 +54,7 @@ struct Hooks {
   void (*efb_copy)(uint32_t bp52) = nullptr;              // BP 0x52 (state already stored)
   void (*mem_read)(uint32_t phys, uint32_t size) = nullptr;  // memory the commands read
   void (*draw)(const Draw& d) = nullptr;
-  void (*xf_changed)() = nullptr;                          // any XF load
+  void (*xf_changed)() = nullptr;                          // an XF load that changed something
   void (*tmem_changed)(uint32_t off, uint32_t size) = nullptr;
   // Each top-level command after it ran (a, b: up to two segments when the FIFO wrapped).
   void (*command)(const uint8_t* a, uint32_t na, const uint8_t* b, uint32_t nb) = nullptr;
@@ -63,7 +63,7 @@ struct Hooks {
   // Cumulative ms the CP thread had nothing to parse / a game thread waited for FIFO space (any
   // thread; measurement only; unset when the GP runs synchronously in a tool).
   void (*cp_times)(double* idle_ms, double* stall_ms) = nullptr;
-  // Register stores, after the parser applied them (GPU thread: copied into its state). xf: words
+  // Register stores that changed the value, after the parser applied them (GPU thread: copied into its state). xf: words
   // [addr, addr + n) of XF; bp: BP register `reg`, or konst colour `reg` - 0xE0 when konst; cp: CP register.
   void (*xf_stored)(uint32_t addr, uint32_t n) = nullptr;
   void (*bp_stored)(uint32_t reg, bool konst) = nullptr;

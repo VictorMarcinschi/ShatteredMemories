@@ -62,10 +62,20 @@ void note_draw_textures() {
 }
 
 // ---- loads ----------------------------------------------------------------------------------
-void xf_store(uint32_t a, uint32_t v) {
+// True when the word changed. The game loads the same matrices, lights and TEV setup again and again; a store that
+// changes nothing is not passed on, so the renderer can draw the strips around it together.
+bool xf_store(uint32_t a, uint32_t v) {
+  if (a < 0x1058) {
+    if (g.xf[a] == v) return false;
+    g.xf[a] = v;
+    return true;
+  }
+  log_once(0x6F000000ull | a, LogLevel::Warn, "GX: XF load to 0x%04X outside XF memory / registers", a);
+  return false;
+}
+void xf_note(uint32_t addr, uint32_t n) {
   if (g_hooks.xf_changed) g_hooks.xf_changed();
-  if (a < 0x1058) g.xf[a] = v;
-  else log_once(0x6F000000ull | a, LogLevel::Warn, "GX: XF load to 0x%04X outside XF memory / registers", a);
+  if (g_hooks.xf_stored) g_hooks.xf_stored(addr, n);
 }
 
 void bp_load(uint32_t w) {
@@ -77,15 +87,17 @@ void bp_load(uint32_t w) {
     return;
   }
   if (r >= 0xE0 && r <= 0xE7 && (v & 0x800000)) {  // konst colour (bit 23), not a TEV register
-    g.konst[r - 0xE0] = (g.konst[r - 0xE0] & ~g.bp_mask) | (v & g.bp_mask);
+    const uint32_t was = g.konst[r - 0xE0];
+    g.konst[r - 0xE0] = (was & ~g.bp_mask) | (v & g.bp_mask);
     g.bp_mask = 0xFFFFFF;
-    if (g_hooks.bp_stored) g_hooks.bp_stored(r, true);
+    if (g.konst[r - 0xE0] != was && g_hooks.bp_stored) g_hooks.bp_stored(r, true);
     return;
   }
-  g.bp[r] = (g.bp[r] & ~g.bp_mask) | (v & g.bp_mask);
+  const uint32_t was = g.bp[r];
+  g.bp[r] = (was & ~g.bp_mask) | (v & g.bp_mask);
   g.bp_mask = 0xFFFFFF;
   v = g.bp[r];
-  if (g_hooks.bp_stored) g_hooks.bp_stored(r, false);  // before the events below act on it
+  if (v != was && g_hooks.bp_stored) g_hooks.bp_stored(r, false);  // before the events below act on it
   switch (r) {
     case 0x45:
       if ((v & 0xFF) == 2) {
@@ -129,8 +141,9 @@ void xf_indexed(uint32_t k, uint32_t w) {
   uint32_t src = g.cp[0xA0 + 12 + k] + index * g.cp[0xB0 + 12 + k];
   read_note(src, n * 4);
   const uint8_t* p = mem(src);
-  for (uint32_t i = 0; i < n; ++i) xf_store(addr + i, be32(p + 4 * i));
-  if (g_hooks.xf_stored) g_hooks.xf_stored(addr, n);
+  bool changed = false;
+  for (uint32_t i = 0; i < n; ++i) changed |= xf_store(addr + i, be32(p + 4 * i));
+  if (changed) xf_note(addr, n);
 }
 
 // ---- streams --------------------------------------------------------------------------------
@@ -194,15 +207,18 @@ uint32_t command(const Stream& s, bool in_dl, uint32_t where) {
     case 0x00: return 1;
     case 0x08:
       if (!need(6)) return kIncomplete;
-      g.cp[s.at(1)] = s.u32(2);
-      if (g_hooks.cp_stored) g_hooks.cp_stored(s.at(1));
+      if (g.cp[s.at(1)] != s.u32(2)) {
+        g.cp[s.at(1)] = s.u32(2);
+        if (g_hooks.cp_stored) g_hooks.cp_stored(s.at(1));
+      }
       return 6;
     case 0x10: {
       if (!need(5)) return kIncomplete;
       uint32_t n = uint32_t(s.u16(1)) + 1, addr = s.u16(3);
       if (!need(5 + 4 * n)) return kIncomplete;
-      for (uint32_t i = 0; i < n; ++i) xf_store(addr + i, s.u32(5 + 4 * i));
-      if (g_hooks.xf_stored) g_hooks.xf_stored(addr, n);
+      bool changed = false;
+      for (uint32_t i = 0; i < n; ++i) changed |= xf_store(addr + i, s.u32(5 + 4 * i));
+      if (changed) xf_note(addr, n);
       return 5 + 4 * n;
     }
     case 0x20: case 0x28: case 0x30: case 0x38:

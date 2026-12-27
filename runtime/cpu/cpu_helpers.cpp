@@ -13,7 +13,7 @@
 namespace shsm {
 
 // PEM 4.6.2, "Floating-point load instructions": single -> double register format.
-uint64_t single_to_double_bits(uint32_t s) {
+uint64_t single_to_double_bits_rare(uint32_t s) {
   uint64_t sign = uint64_t(s >> 31) << 63;
   uint32_t exp = (s >> 23) & 0xFF, frac = s & 0x7FFFFF;
   if (exp > 0 && exp < 255) return sign | (uint64_t(exp - 127 + 1023) << 52) | (uint64_t(frac) << 29);
@@ -30,7 +30,7 @@ uint64_t single_to_double_bits(uint32_t s) {
 }
 
 // PEM 4.6.3, "Floating-point store instructions": double register -> single.
-uint32_t double_to_single_bits(uint64_t d) {
+uint32_t double_to_single_bits_rare(uint64_t d) {
   uint32_t exp = uint32_t(d >> 52) & 0x7FF;
   if (exp > 896 || (d & 0x7FFFFFFFFFFFFFFFull) == 0)
     return uint32_t((d >> 32) & 0xC0000000u) | uint32_t((d >> 29) & 0x3FFFFFFFu);
@@ -56,7 +56,7 @@ double nan_result(double a, double b, double c) {
 
 // Broadway rounds frC to 25 significant bits for single-precision multiplies (round half up at
 // bit 27 of the double; behaviour documented in Dolphin's notes, checked by differential tests).
-double force25(double c) {
+double force25_rare(double c) {
   uint64_t u = dbits(c);
   uint32_t e = uint32_t(u >> 52) & 0x7FF;
   if (e == 0x7FF) return c;  // keep Inf / NaN
@@ -80,7 +80,7 @@ double force25(double c) {
 // product is exact in double (always for single inputs), two-sum gives the exact error of the
 // sum and round-to-odd makes the final double -> single conversion a single correct rounding
 // (double has more than 2 * 24 + 2 bits). Otherwise: fma in round-toward-zero, inexact -> odd.
-double fma_single(double a, double c, double b) {
+double fma_single_rare(double a, double c, double b) {
   double p = a * c;
   if (std::fma(a, c, -p) == 0.0 && std::isfinite(p)) {
     double s = p + b;
@@ -100,6 +100,27 @@ double fma_single(double a, double c, double b) {
   double rr = r;
   if ((flags & _MM_EXCEPT_INEXACT) && std::isfinite(rr) && rr != 0.0) rr = bitsd(dbits(rr) | 1);
   return round_single(rr);
+}
+
+// Lane by lane, as the scalar forms (guest.h ps_arith, ps_mul, ps_madd).
+static PS lanes(__m128d v) { return {_mm_cvtsd_f64(v), _mm_cvtsd_f64(_mm_unpackhi_pd(v, v))}; }
+__m128d ps_arith_rare(__m128d a, __m128d b, int op) {
+  const PS fa = lanes(a), fb = lanes(b);
+  const auto lane = [&](double x, double y) { return round_single(fixnan(op == 0 ? x + y : op == 1 ? x - y : x / y, x, y, y)); };
+  return _mm_setr_pd(lane(fa.ps0, fb.ps0), lane(fa.ps1, fb.ps1));
+}
+__m128d ps_mul_rare(__m128d a, __m128d c) {
+  const PS fa = lanes(a), fc = lanes(c);
+  const auto lane = [&](double x, double y) { return round_single(fixnan(x * force25(y), x, y, y)); };
+  return _mm_setr_pd(lane(fa.ps0, fc.ps0), lane(fa.ps1, fc.ps1));
+}
+__m128d ps_madd_rare(__m128d a, __m128d c, __m128d b, bool sub, bool neg) {
+  const PS fa = lanes(a), fc = lanes(c), fb = lanes(b);
+  const auto lane = [&](double x, double y, double z) {
+    const double r = fma_single(x, force25(y), sub ? -z : z);
+    return round_single(neg ? fneg_result(r, x, z, y) : fixnan(r, x, z, y));
+  };
+  return _mm_setr_pd(lane(fa.ps0, fc.ps0, fb.ps0), lane(fa.ps1, fc.ps1, fb.ps1));
 }
 
 // ---- Broadway reciprocal estimates ---------------------------------------------------------
@@ -178,14 +199,6 @@ double frsqrte_estimate(double x) {
   return bitsd((uint64_t(re) << 52) | (mant << 26));
 }
 
-// PEM fcmpu / fcmpo: CR field FL / FG / FE / FU, also FPSCR[FPCC] (bits 16-19).
-uint8_t fcmp(CPU& c, double a, double b, bool ordered) {
-  (void)ordered;  // VXSNAN / VXVC exception bits are not tracked
-  uint8_t r = (std::isnan(a) || std::isnan(b)) ? 1 : a < b ? 8 : a > b ? 4 : 2;
-  c.fpscr = (c.fpscr & ~0x0000F000u) | (uint32_t(r) << 12);
-  return r;
-}
-
 // PEM fctiw / fctiwz: saturating; result in the low word, high word 0xFFF80000 as Broadway leaves it.
 uint64_t fctiw(CPU& c, double b, bool truncate) {
   int32_t v;
@@ -229,6 +242,8 @@ void fpscr_changed(CPU& c) {
 
 // ---- Paired-single quantization (750CL UM 12.4) ---------------------------------------------
 namespace {
+// 2^e for the scales (-32 to 31): the product is exact, as std::ldexp's was, without the call.
+double pow2(int e) { return bitsd(uint64_t(1023 + e) << 52); }
 double dequant(CPU& c, uint32_t ea, uint32_t type, int scale, uint32_t* size) {
   double v;
   switch (type) {
@@ -238,7 +253,7 @@ double dequant(CPU& c, uint32_t ea, uint32_t type, int scale, uint32_t* size) {
     case 7: *size = 2; v = int16_t(rd16(c, ea)); break;
     default: *size = 4; return lfs_value(rd32(c, ea));  // 0 = float (1-3 reserved: treated as float)
   }
-  return round_single(std::ldexp(v, -scale));
+  return round_single(v * pow2(-scale));
 }
 void quant(CPU& c, uint32_t ea, uint32_t type, int scale, double v, uint32_t* size) {
   if (type < 4) {
@@ -248,7 +263,7 @@ void quant(CPU& c, uint32_t ea, uint32_t type, int scale, double v, uint32_t* si
     wr32(c, ea, s);
     return;
   }
-  double s = std::ldexp(v, scale);
+  double s = v * pow2(scale);
   auto clampv = [&](double lo, double hi) { return std::isnan(s) ? 0.0 : s < lo ? lo : s > hi ? hi : s; };
   switch (type) {
     case 4: *size = 1; wr8(c, ea, uint8_t(int32_t(clampv(0, 255)))); break;
@@ -260,19 +275,19 @@ void quant(CPU& c, uint32_t ea, uint32_t type, int scale, double v, uint32_t* si
 int sext6(uint32_t v) { return int(v & 0x3F) - ((v & 0x20) ? 64 : 0); }
 }  // namespace
 
-void psq_load(CPU& c, uint32_t frd, uint32_t ea, uint32_t w, uint32_t gqr) {
+// Types 4-7; floats, and the reserved types as floats.
+__m128d psq_load_slow(CPU& c, uint32_t ea, uint32_t w, uint32_t gqr) {
   uint32_t g = c.gqr[gqr], type = (g >> 16) & 7, size;
   int scale = sext6(g >> 24);
   double v0 = dequant(c, ea, type, scale, &size);
   double v1 = w ? 1.0 : dequant(c, ea + size, type, scale, &size);
-  c.f[frd].ps0 = v0;
-  c.f[frd].ps1 = v1;
+  return _mm_setr_pd(v0, v1);
 }
 
-void psq_store(CPU& c, uint32_t frs, uint32_t ea, uint32_t w, uint32_t gqr) {
+void psq_store_slow(CPU& c, __m128d v, uint32_t ea, uint32_t w, uint32_t gqr) {
   uint32_t g = c.gqr[gqr], type = g & 7, size;
   int scale = sext6(g >> 8);
-  double v0 = c.f[frs].ps0, v1 = c.f[frs].ps1;
+  const double v0 = lanes(v).ps0, v1 = lanes(v).ps1;
   quant(c, ea, type, scale, v0, &size);
   if (!w) quant(c, ea + size, type, scale, v1, &size);
 }

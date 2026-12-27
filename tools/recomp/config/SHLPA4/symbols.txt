@@ -30,6 +30,7 @@ __OSInterruptInit 0x80218C30
 __OSSetInterruptHandler 0x80218C00
 __OSUnmaskInterrupts 0x80218FE0
 DecrementerExceptionCallback 0x80213960
+GXTokenInterruptHandler 0x8023BFC0
 __OSInitAlarm 0x80213480
 OSCreateAlarm 0x802134E0
 OSSetAlarm 0x80213740

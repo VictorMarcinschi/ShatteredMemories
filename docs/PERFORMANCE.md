@@ -1,7 +1,54 @@
 # Performance
 
 Measured on one PC at 4K with a limit of 120: menus 99–120, the therapist's room 79–88, the heaviest scene so far 67,
-the first street 75–86 pictures a second. The graphics card has time left; the limit is the processor.
+the first street 75–86 pictures a second. These are from before the cuts below.
+
+## Where the time goes
+
+The frozen building yard (`DT_Frozen_BuildingYard`, about 1,450 draws a copy in view), 4K, no window, about 9 s a run, on a
+Ryzen 9 9950X3D2 and an RTX 5080:
+
+| | limit | pictures a second (median time) |
+|---|---|---|
+| before all cuts | 240 | 65 (15.4 ms) |
+| after the graphics card's, before the game code's | 240 | 173 (5.8 ms) |
+| after the game code's | 360 | 142 to 250 in four runs (3.9 to 6.6 ms) |
+| now, after the renderer thread's | 360 | about 200 to 235 in three runs (4.2 to 4.8 ms) |
+
+The same build differs that much from run to run: the renderer's thread needed up to twice as long for the same vertices.
+Why is not known. The last two rows were run in turn. What holds in every run: the renderer's thread needs about half the
+time for a draw's vertices and commands, and the command thread waits for it 0.03 to 0.12 ms a picture instead of 2.4 to 3.3.
+With less in view (880 draws) one run gave 350. 240 pictures a second leave 4.2 ms for each.
+
+The limit is again the game's own code, on one thread. The graphics card needs about 1.8 ms of a 4K picture there (9 ms
+before its shaders were rewritten). Single pictures of 28 to 61 ms came up in some runs, before and after the last cuts;
+their cause is not known.
+
+What was cut:
+
+- **The pixel shader.** It was nearly all of the graphics card's time (with an empty one a 4K picture took 1 ms). The
+  registers that choose what it does indexed arrays; the driver kept those in memory and did not unroll the stages.
+  Switches and an `[[unroll]]` cut a captured picture of this scene from 7.9 to 1.8 ms, the shadow map in it from 1.8 to
+  0.3 ms. Its registers now also come from a uniform buffer, and it asks for a texture's size only where that differs
+  from what the game set. A new shader takes about 100 ms to compile (65 before); until then the general one draws.
+- **Draws are joined.** The game sends its geometry in thousands of small draws. Those that follow each other with the
+  same state become one Vulkan draw (first street: 2,354 → 115). `SHSM_MERGE=0` switches it off; it is off with ray tracing.
+- **Registers count as changed only when their value changes**, and the vertex shader reads a smaller copy of them.
+- **Vertices and registers go straight into the graphics card's memory** (`SHSM_NEAR_RINGS=0`: into main memory).
+- **No waiting for copied pictures.** The blur copies small pictures into the corners of a larger texture and draws from
+  it, which waited for the graphics card three times a picture. The texture is now put together on the card.
+  `SHSM_COPY_PATCH=0` waits as before, `=check` does both and compares.
+- **Floating point:** ordinary numbers take a short inline path, the rare ones the full one.
+- **The game's registers are local variables** of each translated function and go back to memory only where other code can
+  see them ([RECOMPILER.md](RECOMPILER.md)). Paired singles use SSE.
+- **Interrupts nobody listens to.** The game marks each draw with a token, about 88,000 interrupts a second, and never
+  sets a function to be told. They are left out while that is so and the handler is the known one. `SHSM_SKIP_TOKENS=0`
+  delivers them.
+- **Small draws on the renderer's thread.** The scene has about 8,700 draws of 8 vertices a picture. A vertex format's
+  attributes are now read one at a time for the whole draw instead of one call for each vertex's; draws that follow with the
+  same state skip looking the format up; vertices and indices go straight to the graphics card's memory.
+  `SHSM_VTX_PLAN=check` compares with the plain reader.
+- **Graphics commands** go into the queue 32 bytes at a time, without a look at the reader's position for each write.
 
 With a limit of 60 at 4K, five minutes of walking there held 59.9 (averages over 5 s, up to 2,300 draws a picture).
 Without the GPU thread the same walk fell to 46.
@@ -12,7 +59,8 @@ Without the GPU thread the same walk fell to 46.
 
 ## The wait at the frame's XFB copy
 
-`SHSM_FRAME_DEFER=1`: the game starts the next picture while the graphics card finishes the last. Off by default.
+`SHSM_FRAME_DEFER=1`: the game starts the next picture while the graphics card finishes the last. Off by default. It
+gained nothing in the building yard at 4K when last measured (88.1 against 90.8, before the pixel shader was rewritten).
 
 ## Frames that never reach the screen
 
@@ -25,3 +73,8 @@ Without the GPU thread the same walk fell to 46.
 ## Disc reads on their own thread
 
 `SHSM_DISC_THREAD=1`: for slow disks. Off by default.
+
+The game does not read constantly. Over 4,864 stretches of 5 s from earlier logs, half had no read at all; the median of
+the others was 0.5 MB in 0.4 ms, the busiest 12.4 MB in 2.4 ms, the longest wait for one read 1.5 ms. With Windows' file
+cache bypassed, 512 KB from the SSD took 0.5 ms (0.6 at most). Keeping levels in RAM would gain nothing there; Windows
+already keeps files that were read. A hard disk was not measured.

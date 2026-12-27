@@ -27,14 +27,29 @@ std::vector<MmioBlock>& blocks() {
 // Hollywood's (IPC 0xCD000000, DI / SI / EXI / AI at 0xCD006xxx, 0xCD800000); not mirrors.
 // The smallest block containing the address wins, so a device can own a few registers inside a
 // larger block (the GX FIFO registers 0xCC00300C-0x17 inside PI).
+// The last answers are kept: the game writes the same few registers thousands of times a picture. (Guest thread only.)
+struct Found {
+  uint32_t ea = 0;
+  const MmioBlock* b = nullptr;
+};
+Found g_found[64];
 const MmioBlock* find(uint32_t ea) {
+  Found& f = g_found[(ea ^ ea >> 12) & 63];
+  if (f.ea == ea && f.b) return f.b;
   const MmioBlock* best = nullptr;
   for (auto& b : blocks())
     if (ea >= b.base && ea < b.base + b.size && (!best || b.size < best->size)) best = &b;
+  f = {ea, best};
   return best;
 }
 }  // namespace
-void register_block(const MmioBlock& b) { blocks().push_back(b); }
+uint8_t g_gather[40];
+uint32_t g_gather_n = 0;
+void (*g_gather_burst)(CPU& c) = nullptr;
+void register_block(const MmioBlock& b) {
+  blocks().push_back(b);  // may move the blocks
+  for (Found& f : g_found) f = {};
+}
 }  // namespace hw
 
 namespace {
@@ -53,12 +68,28 @@ void mmio_write(CPU& c, uint32_t ea, uint32_t size, uint32_t v) {
 }
 }  // namespace
 
+namespace {
+template <class T>
+SHSM_FORCEINLINE bool gather(CPU& c, uint32_t ea, T big_endian) {
+  if ((ea & ~7u) != 0xCC008000u || !hw::g_gather_burst) return false;
+  std::memcpy(hw::g_gather + hw::g_gather_n, &big_endian, sizeof(T));
+  if ((hw::g_gather_n += sizeof(T)) >= 32) hw::g_gather_burst(c);
+  return true;
+}
+}  // namespace
+
 uint32_t mmio_read32(CPU& c, uint32_t ea) { return mmio_read(c, ea, 4); }
 uint16_t mmio_read16(CPU& c, uint32_t ea) { return uint16_t(mmio_read(c, ea, 2)); }
 uint8_t mmio_read8(CPU& c, uint32_t ea) { return uint8_t(mmio_read(c, ea, 1)); }
-void mmio_write32(CPU& c, uint32_t ea, uint32_t v) { mmio_write(c, ea, 4, v); }
-void mmio_write16(CPU& c, uint32_t ea, uint16_t v) { mmio_write(c, ea, 2, v); }
-void mmio_write8(CPU& c, uint32_t ea, uint8_t v) { mmio_write(c, ea, 1, v); }
+void mmio_write32(CPU& c, uint32_t ea, uint32_t v) {
+  if (!gather(c, ea, bswap32(v))) mmio_write(c, ea, 4, v);
+}
+void mmio_write16(CPU& c, uint32_t ea, uint16_t v) {
+  if (!gather(c, ea, bswap16(v))) mmio_write(c, ea, 2, v);
+}
+void mmio_write8(CPU& c, uint32_t ea, uint8_t v) {
+  if (!gather(c, ea, v)) mmio_write(c, ea, 1, v);
+}
 
 // ---- SPRs ------------------------------------------------------------------------------------
 void mtspr(CPU& c, uint32_t spr, uint32_t v) {

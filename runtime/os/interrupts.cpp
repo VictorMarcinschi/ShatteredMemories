@@ -1,6 +1,7 @@
 #include "os/interrupts.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <setjmp.h>
 
 #include <algorithm>
@@ -64,7 +65,12 @@ void deliver(CPU& c, uint32_t exception, uint32_t handler) {
   if (t->irq_depth >= 4) fatal("interrupts nested more than 4 deep");
   (exception == kExcDecrementer ? g_delivered_dec : g_delivered_ext)++;
   uint32_t ctx = rd32(c, kCurrentContext);
-  CPU saved = c;
+  // Everything but the shadow return stack: the handler only adds to it, above the depth put back below.
+  alignas(CPU) uint8_t saved[kCpuRegs];
+  std::memcpy(saved, &c, kCpuRegs);
+#if SHSM_DEV_CHECKS
+  const uint32_t depth = c.ret_depth;
+#endif
   for (uint32_t i = 0; i < 32; ++i) wr32(c, ctx + 4 * i, c.r[i]);
   wr32(c, ctx + kCtxCr, get_cr(c));
   wr32(c, ctx + kCtxLr, c.lr);
@@ -97,7 +103,10 @@ void deliver(CPU& c, uint32_t exception, uint32_t handler) {
   }
   GuestThread* me = current();  // same thread: the fiber that set the frame
   me->irq_depth--;
-  c = saved;
+  std::memcpy(static_cast<void*>(&c), saved, kCpuRegs);
+#if SHSM_DEV_CHECKS
+  c.ret_depth = depth;
+#endif
 }
 
 struct Tick {
@@ -213,6 +222,34 @@ void raise_irq(uint32_t bits) {
 }
 void clear_irq(uint32_t bits) { g_cause.fetch_and(~bits); }
 uint32_t pending_irqs() { return g_cause.load(); }
+
+// This game marks its place in the command stream some 1,800 times a picture, each mark with an interrupt, and never
+// sets the callback (GXSetDrawSyncCallback): the handler reads the token, finds no callback and acknowledges. That was
+// up to 90,000 interrupts a second for nothing. The token itself is stored either way, for GXReadDrawSync.
+bool token_irq_unheard() {
+  constexpr uint32_t kIrqTable = 0x80003040, kIrqToken = 18;  // the SDK's table of handlers by interrupt number
+  struct Word {
+    uint32_t off, code;
+  };
+  static constexpr Word kCode[] = {{0x18, 0x800DC8A8},   // lwz r0, callback(r13)
+                                   {0x20, 0x2C000000},   // cmpwi r0, 0
+                                   {0x28, 0x41820034},   // beq: to the acknowledgement
+                                   {0x5C, 0x806DC858},   // lwz r3, __peReg(r13)
+                                   {0x60, 0xA003000A},   // lhz r0, 0xA(r3)
+                                   {0x64, 0x60000004},   // ori r0, r0, 4
+                                   {0x68, 0xB003000A}};  // sth r0, 0xA(r3)
+  static const bool on = [] {
+    if (const char* e = std::getenv("SHSM_SKIP_TOKENS"); e && *e == '0') return false;
+    bool same = true;
+    for (const Word& w : kCode) same &= bswap32(*reinterpret_cast<const uint32_t*>(host(sym::GXTokenInterruptHandler + w.off))) == w.code;
+    log_write(same ? LogLevel::Info : LogLevel::Warn, same ? "GX: token interrupts without a callback are left out"
+                                                           : "GX: the token interrupt handler is not the known one: every token interrupts");
+    return same;
+  }();
+  if (!on) return false;
+  const auto word = [](uint32_t a) { return *reinterpret_cast<const volatile uint32_t*>(host(a)); };
+  return word(kIrqTable + 4 * kIrqToken) == bswap32(sym::GXTokenInterruptHandler) && !word(sym::r13 - 0x3758u);
+}
 
 void interrupts_init() {
   g_safe_point_hook = &safe_point_impl;
