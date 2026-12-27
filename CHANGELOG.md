@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.1.14
 
 - Faster: a heavy scene at 4K went from 65 to over 200 pictures a second
   ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
