@@ -16,14 +16,38 @@ Ryzen 9 9950X3D2 and an RTX 5080:
 | after the renderer thread's | 360 | about 200 to 235 in three runs (4.2 to 4.8 ms) |
 | with the blur put right (the three rows above drew it wrong) | 360 | 275 and 318 in two runs (3.6 and 3.1 ms) |
 
-The same build differs that much from run to run: the renderer's thread needed up to twice as long for the same vertices.
-Why is not known. The two rows before the last were run in turn. What holds in every run: the renderer's thread needs about half the
+The same build differs that much from run to run, because of what else the PC is doing ([below](#why-runs-differ)). The two
+rows before the last were run in turn. What holds in every run: the renderer's thread needs about half the
 time for a draw's vertices and commands, and the command thread waits for it 0.03 to 0.12 ms a picture instead of 2.4 to 3.3.
 With less in view (880 draws) one run gave 350. 240 pictures a second leave 4.2 ms for each.
 
 The limit is again the game's own code, on one thread. The graphics card needs about 1.8 ms of a 4K picture there (9 ms
-before its shaders were rewritten). Single pictures of 28 to 61 ms came up in some runs, before and after the last cuts;
-their cause is not known.
+before its shaders were rewritten). Single pictures of 28 to 61 ms came up in some runs, before and after the last cuts
+([below](#why-runs-differ)).
+
+## Why runs differ
+
+Measured in this scene by changing one thing at a time from outside, for about a second each, within one run:
+
+| | median time of a picture |
+|---|---|
+| no added load | 2.9 ms |
+| one busy program on the other half of the game thread's core | 5.1 to 5.6 ms |
+| the same beside the renderer's thread | about 4.1 ms |
+| the same beside the command thread, or on the processor's other half | 2.9 ms |
+| 4 to 8 programs filling the cache of the game's half of the processor | 35 to 95 % longer |
+| the same on the other half | no longer |
+| 12 threads that only calculate, anywhere | under 10 % longer |
+
+The game's three busy threads run wherever Windows puts them. With the scene and the load around it unchanged, a run went
+between 4.4 and 2.9 ms and stayed at each for up to 45 s, most likely as Windows moved a thread to or from a shared core (which
+core it was on was not read). Which cores the three threads have among themselves matters by about 10 %, their priority not at
+12 busy threads. The graphics card's clock and bus and the processor's clock did not change.
+
+Hitches came while other programs compiled on 20 to 29 threads: up to 2.8 s for one picture in a test run, which has a low
+priority. 60 s without that had no picture over 8 ms.
+
+So before measuring: nothing else busy on the PC, and more than one run.
 
 What was cut:
 
