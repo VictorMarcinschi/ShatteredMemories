@@ -13,10 +13,11 @@ Ryzen 9 9950X3D2 and an RTX 5080:
 | before all cuts | 240 | 65 (15.4 ms) |
 | after the graphics card's, before the game code's | 240 | 173 (5.8 ms) |
 | after the game code's | 360 | 142 to 250 in four runs (3.9 to 6.6 ms) |
-| now, after the renderer thread's | 360 | about 200 to 235 in three runs (4.2 to 4.8 ms) |
+| after the renderer thread's | 360 | about 200 to 235 in three runs (4.2 to 4.8 ms) |
+| with the blur put right (the three rows above drew it wrong) | 360 | 275 and 318 in two runs (3.6 and 3.1 ms) |
 
 The same build differs that much from run to run: the renderer's thread needed up to twice as long for the same vertices.
-Why is not known. The last two rows were run in turn. What holds in every run: the renderer's thread needs about half the
+Why is not known. The two rows before the last were run in turn. What holds in every run: the renderer's thread needs about half the
 time for a draw's vertices and commands, and the command thread waits for it 0.03 to 0.12 ms a picture instead of 2.4 to 3.3.
 With less in view (880 draws) one run gave 350. 240 pictures a second leave 4.2 ms for each.
 
@@ -37,7 +38,9 @@ What was cut:
 - **Vertices and registers go straight into the graphics card's memory** (`SHSM_NEAR_RINGS=0`: into main memory).
 - **No waiting for copied pictures.** The blur copies small pictures into the corners of a larger texture and draws from
   it, which waited for the graphics card three times a picture. The texture is now put together on the card.
-  `SHSM_COPY_PATCH=0` waits as before, `=check` does both and compares.
+  `SHSM_COPY_PATCH=0` waits as before, `=check` does both and compares (its wait hides mistakes in what came before it).
+  A copy that a later one has partly written over must not be drawn from any more (`CopyTex::covered`); without that the
+  picture doubled. Check changes here against a build from before them, above 1x: 114 recorded frames equal 0.1.13 at 2x.
 - **Floating point:** ordinary numbers take a short inline path, the rare ones the full one.
 - **The game's registers are local variables** of each translated function and go back to memory only where other code can
   see them ([RECOMPILER.md](RECOMPILER.md)). Paired singles use SSE.

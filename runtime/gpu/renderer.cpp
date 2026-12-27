@@ -174,7 +174,9 @@ struct CopyTex {
   bool shadow16 = false;  // SHSM_SHADOW_DEPTH: a shadow map with 16-bit depth
   bool low_byte = false;  // and the image draws sample has the low byte (not the native-size fallback above 1x)
   uint64_t gen = 0;
+  uint32_t addr = 0;
   bool pending = false;  // newest copy not written to guest memory yet
+  bool covered = false;  // a later copy to another texture wrote over part of it: only guest memory has both
   bool valid = false;    // written, and guest memory still holds what was written
   uint64_t mem_hash = 0, mem_checked = ~0ull;
   std::unordered_map<uint64_t, DecodedTex> dec;  // by sampled texture format (| kHiKey | kPalKey)
@@ -2909,7 +2911,7 @@ CopyTex* copy_for_texture(uint32_t addr, uint32_t w, uint32_t h, uint32_t fmt, u
   const uint32_t tb = !pal ? tex_bits(fmt) : !v.pal_copies ? 0 : fmt == kC4 ? 4 : fmt == kC8 ? 8 : 0;
   bool compat = ct && levels == 1 && tb && tb == copy_bits(ct->cfmt) && ct->stride == block_row_bytes(tb, w) &&
                 ct->bytes == bytes;
-  if (compat && ct->pending) return ct;
+  if (compat && ct->pending && !ct->covered) return ct;
   if (v.patch && fmt == 6 && levels == 1 && v.gpu_tex == 1 && !v.rt_on && !v.mat_on &&
       (v.patch_tex.size() < 64 || v.patch_tex.count(copy_key(addr, w, h)))) {
     uint32_t n = 0;
@@ -3232,7 +3234,7 @@ void copy_out_book(const std::vector<PendingCopy>& list, const std::vector<uint6
       p.ct->pending = false;
       p.ct->valid = true;
       p.ct->mem_hash = hashes[i];
-      p.ct->mem_checked = fresh ? v.frame + 1 : ~0ull;
+      p.ct->mem_checked = fresh && !p.ct->covered ? v.frame + 1 : ~0ull;  // covered: the hash is from before the later copy
     }
   }
 }
@@ -3712,6 +3714,11 @@ void on_efb_copy(uint32_t c) {
                 VK_ACCESS_2_HOST_READ_BIT);
   }
   CopyTex* ct = nullptr;
+  if (!to_xfb) {  // the blur copies a small picture into the corner of a larger copy, then draws from the larger
+    const uint32_t end = dest + block_rows(cbits ? cbits : 16, th) * stride;
+    for (auto& kv : v.copytex)
+      if (kv.second.gen && dest < kv.second.addr + kv.second.bytes && kv.second.addr < end) kv.second.covered = true;
+  }
   if (gpu_path) {
     CopyTex& t = v.copytex[copy_key(dest, tw, th)];
     if (!t.enc.img) {
@@ -3772,7 +3779,9 @@ void on_efb_copy(uint32_t c) {
     t.stride = stride;
     t.bytes = block_rows(cbits, th) * stride;
     ++t.gen;
+    t.addr = dest;
     t.pending = true;
+    t.covered = false;
     t.valid = false;
     // decodes of the previous copy may still be reading the encoded image
     mem_barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
