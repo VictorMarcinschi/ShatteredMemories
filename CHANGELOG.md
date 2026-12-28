@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+- Settings, "Language": the game in English, French, German, Spanish or Italian, the five languages on the PAL disc. Until
+  now it was always English.
+
 ## 0.1.14
 
 - Faster: a heavy scene at 4K went from 65 to over 200 pictures a second

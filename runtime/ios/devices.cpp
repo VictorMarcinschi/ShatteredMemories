@@ -2,11 +2,14 @@
 // Facts: WiiBrew "/dev/di", "/dev/fs", "/shared2/sys/SYSCONF", noted per item.
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/log.h"
@@ -198,7 +201,7 @@ std::vector<uint8_t> bt_dinf() {
 }
 
 // SYSCONF as written by the system menu, with the settings the port uses:
-// English, 16:9, EuRGB60, progressive, stereo, sensor bar below the screen.
+// English (set_language changes it), 16:9, EuRGB60, progressive, stereo, sensor bar below the screen.
 std::vector<uint8_t> make_sysconf() {
   enum T { BIG = 1, SMALL = 2, BYTE = 3, SHORT = 4, LONG = 5, LONGLONG = 6, BOOL = 7 };
   struct Item {
@@ -282,6 +285,39 @@ std::vector<uint8_t> make_sysconf() {
   return f;
 }
 
+// SHSM_LANGUAGE (settings.ini, [game] language): the console's language, which the game asks for at its start. SYSCONF
+// outlives a run and the game writes it too, so only this one byte of it changes. Not set: the file stays as it is.
+void set_language(const fs::path& sysconf) {
+  const char* want = std::getenv("SHSM_LANGUAGE");
+  if (!want || !*want) return;
+  static constexpr std::pair<const char*, uint8_t> kLanguages[] = {{"en", 1}, {"de", 2}, {"fr", 3}, {"es", 4}, {"it", 5}};  // WiiBrew conf.c
+  uint8_t code = 0;
+  for (const auto& [name, value] : kLanguages)
+    if (!std::strcmp(want, name)) code = value;
+  if (!code) {
+    log_write(LogLevel::Warn, "NAND: SHSM_LANGUAGE=%s is not en, fr, de, es or it: the language stays", want);
+    return;
+  }
+  FILE* f = _wfopen(sysconf.c_str(), L"r+b");
+  if (!f) {
+    log_write(LogLevel::Warn, "NAND: %s cannot be opened: the language stays", sysconf.string().c_str());
+    return;
+  }
+  std::vector<uint8_t> d(0x4000);
+  d.resize(std::fread(d.data(), 1, d.size(), f));
+  static constexpr char kItem[] = "fIPL.LNG";  // type BYTE, name of 7 characters
+  constexpr size_t kLen = sizeof kItem - 1;
+  const auto at = std::search(d.begin(), d.end(), kItem, kItem + kLen);
+  if (d.size() < 4 || std::memcmp(d.data(), "SCv0", 4) || size_t(d.end() - at) <= kLen) {
+    log_write(LogLevel::Warn, "NAND: no language in %s: it stays as it is", sysconf.string().c_str());
+  } else if (at[kLen] != code) {
+    std::fseek(f, long(at - d.begin()) + long(kLen), SEEK_SET);
+    const bool ok = std::fwrite(&code, 1, 1, f) == 1 && !std::fflush(f);
+    log_write(ok ? LogLevel::Info : LogLevel::Warn, "NAND: language %s%s", want, ok ? "" : " could not be written");
+  }
+  std::fclose(f);
+}
+
 void ensure_system_files() {
   // IOS empties the NAND's /tmp at every boot (WiiBrew "/tmp"): files there never outlive a power
   // cycle. Games cache files and stage save writes there, so a
@@ -310,6 +346,7 @@ void ensure_system_files() {
       log_write(LogLevel::Info, "NAND: wrote %s", sc.string().c_str());
     }
   }
+  set_language(sc);
 }
 
 class NandFile : public Handle {
