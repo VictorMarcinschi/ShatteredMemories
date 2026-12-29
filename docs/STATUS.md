@@ -1,6 +1,6 @@
 # Status
 
-29 December 2026, version 0.1.17.
+29 December 2026, version 0.1.18.
 
 ## Checked
 
@@ -14,6 +14,8 @@
 - Obstacles come down with the button for their side (LB / RB, Q / E), in a school corridor.
 - The phone's camera shows its picture, and photos are saved until its memory is full, also while another program holds the
   save file for a moment.
+- Overlapped pictures ([PERFORMANCE.md](PERFORMANCE.md)): five recorded frames unchanged; the building yard, the railway yard, a school
+  corridor, the pawn shop and the phone's camera without a window, a short run in one; the American disc for two minutes.
 - Ten idle minutes at the title: no lost remote, and the title's movie plays.
 - HD textures from a player's Dolphin pack: in the pawn shop and the frozen railway yard with the same frame times as
   without them, and in 24 recorded frames, which are unchanged without a pack.
@@ -38,4 +40,5 @@
 - Controllers in the hand (buttons, vibration), and the sound by ear.
 - The phone's sounds through the PC's speakers.
 - HD textures beyond those places, and over a long session.
+- The gain of overlapped pictures (0.1.18) on a slower graphics card, such as the Radeon RX 580 it is meant for.
 - Ray tracing.

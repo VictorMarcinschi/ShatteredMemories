@@ -1,6 +1,6 @@
 # Changes
 
-## Not released yet
+## 0.1.18
 
 - Faster on slower graphics cards: the game no longer waits for the card to finish a picture before it starts the next.
 
