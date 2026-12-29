@@ -1,5 +1,10 @@
 # Changes
 
+## Not released yet
+
+- Saving no longer gets stuck when another program, such as a virus scanner or a cloud drive, holds the save file for a
+  moment. The "Save" box and the clock on the phone then stayed up after a photo.
+
 ## 0.1.15
 
 - The game can be played in German, French, Spanish and Italian: "Language" in the settings. It was always English before.

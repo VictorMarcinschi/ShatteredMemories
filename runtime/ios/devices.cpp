@@ -182,6 +182,73 @@ constexpr int32_t kFsEInval = -101, kFsEAccess = -102, kFsEExist = -105, kFsENoE
 
 fs::path nand_path(const std::string& p) { return fs::path(user_root()) / "nand" / fs::path(p).relative_path(); }
 
+// Virus scanners, backup and cloud programs open a file for a moment right after it was written; the console has nothing
+// like that. The game does not get over a save step that fails: its "Save" box stays up (seen when a photo was saved), and
+// the new file is left in /tmp. So a step that Windows refuses for that reason is tried again.
+bool held_by_other() {
+  const DWORD e = GetLastError();
+  return e == ERROR_SHARING_VIOLATION || e == ERROR_ACCESS_DENIED || e == ERROR_LOCK_VIOLATION || e == ERROR_USER_MAPPED_FILE;
+}
+constexpr ULONGLONG kHeldMs = 3000;  // the game stands still meanwhile
+
+// Opens like _wfopen, but waits for a file that another program holds.
+FILE* open_held(const fs::path& p, const wchar_t* mode) {
+  const ULONGLONG t0 = GetTickCount64();
+  for (;;) {
+    SetLastError(0);
+    FILE* f = _wfopen(p.c_str(), mode);
+    const bool again = !f && held_by_other() && GetTickCount64() - t0 < kHeldMs;
+    if (!again) {
+      if (const ULONGLONG ms = GetTickCount64() - t0; ms > 5 || !f)
+        log_write(f ? LogLevel::Info : LogLevel::Error, "NAND: %s: %s after %llu ms", p.string().c_str(), f ? "opened" : "cannot be opened", ms);
+      return f;
+    }
+    Sleep(5);
+  }
+}
+
+bool delete_held(const fs::path& p) {
+  const ULONGLONG t0 = GetTickCount64();
+  for (;;) {
+    std::error_code ec;
+    fs::remove_all(p, ec);
+    if (!ec) return true;
+    SetLastError(DWORD(ec.value()));
+    if (!held_by_other() || GetTickCount64() - t0 >= kHeldMs) {
+      log_write(LogLevel::Error, "NAND: %s cannot be deleted: %s", p.string().c_str(), ec.message().c_str());
+      return false;
+    }
+    Sleep(5);
+  }
+}
+
+// Puts a over b in one step, so b is never missing. While b is held it cannot be replaced, but often still be written:
+// that is done after half a second.
+bool replace_held(const fs::path& a, const fs::path& b) {
+  std::error_code ec;
+  if (fs::is_directory(b, ec) && !delete_held(b)) return false;
+  const ULONGLONG t0 = GetTickCount64();
+  for (;;) {
+    bool ok = MoveFileExW(a.c_str(), b.c_str(), MOVEFILE_REPLACE_EXISTING);
+    bool again = !ok && held_by_other();
+    DWORD e = GetLastError();
+    const ULONGLONG ms = GetTickCount64() - t0;
+    if (again && ms > 500 && !fs::is_directory(a, ec) && CopyFileW(a.c_str(), b.c_str(), FALSE)) {
+      delete_held(a);
+      ok = true;
+    }
+    if (ok) {
+      if (ms > 5) log_write(LogLevel::Info, "NAND: %s was held by another program for %llu ms", b.string().c_str(), ms);
+      return true;
+    }
+    if (!again || ms >= kHeldMs) {
+      log_write(LogLevel::Error, "NAND: %s cannot be replaced (Windows error %lu, %llu ms)", b.string().c_str(), e, ms);
+      return false;
+    }
+    Sleep(5);
+  }
+}
+
 // BT.DINF: u8 count, 10 registered + 6 active entries of {BD address (6), name (0x40)}. The
 // virtual remote (00:1F:32:52:43:4A, runtime/ios/bluetooth.cpp) is registered and active, as a
 // paired remote would be. Address byte order: as displayed (MSB first) - to confirm in the log.
@@ -402,8 +469,9 @@ class FsDevice : public Handle {
         if (fs::exists(hp)) return kFsEExist;
         fs::create_directories(cmd == 0x03 ? hp : hp.parent_path());
         if (cmd == 0x09) {
-          FILE* f = _wfopen(hp.c_str(), L"wb");
-          if (f) std::fclose(f);
+          FILE* f = open_held(hp, L"wb");
+          if (!f) return kFsEAccess;
+          std::fclose(f);
         }
         log_write(LogLevel::Info, "FS %s %s", cmd == 0x03 ? "CreateDir" : "CreateFile", p.c_str());
         return kOk;
@@ -423,21 +491,18 @@ class FsDevice : public Handle {
       }
       case 0x07: {  // Delete
         std::string p = guest_str(c, in);
-        std::error_code ec;
         if (!fs::exists(nand_path(p))) return kFsENoEnt;
-        fs::remove_all(nand_path(p), ec);
+        if (!delete_held(nand_path(p))) return kFsEAccess;
         log_write(LogLevel::Info, "FS Delete %s", p.c_str());
         return kOk;
       }
       case 0x08: {  // Rename: old[64], new[64]
         std::string a = guest_str(c, in), b = guest_str(c, in + 64);
-        std::error_code ec;
         if (!fs::exists(nand_path(a))) return kFsENoEnt;
         fs::create_directories(nand_path(b).parent_path());
-        fs::remove_all(nand_path(b), ec);
-        fs::rename(nand_path(a), nand_path(b), ec);
+        if (!replace_held(nand_path(a), nand_path(b))) return kFsEAccess;
         log_write(LogLevel::Info, "FS Rename %s -> %s", a.c_str(), b.c_str());
-        return ec ? kFsEInval : kOk;
+        return kOk;
       }
       default: return Handle::ioctl(c, cmd, in, in_len, out, out_len);
     }
@@ -584,7 +649,7 @@ std::unique_ptr<Handle> open_nand_file(CPU&, const std::string& path, uint32_t m
   }
   auto h = std::make_unique<NandFile>();
   // mode: 1 read, 2 write, 3 read/write (WiiBrew ISFS open modes)
-  h->f = _wfopen(hp.c_str(), mode & 2 ? L"r+b" : L"rb");
+  h->f = open_held(hp, mode & 2 ? L"r+b" : L"rb");
   if (!h->f) {
     *err = kFsEAccess;
     return nullptr;

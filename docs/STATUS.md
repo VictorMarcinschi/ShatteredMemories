@@ -12,7 +12,8 @@
 - Pursuers let go when pushed the right way (sticks, W A S D), in the first building yard; also when they catch
   Harry on a fence (sticks, keys, mouse, the shake button).
 - Obstacles come down with the button for their side (LB / RB, Q / E), in a school corridor.
-- The phone's camera shows its picture.
+- The phone's camera shows its picture, and photos are saved until its memory is full, also while another program holds the
+  save file for a moment.
 - Ten idle minutes at the title: no lost remote, and the title's movie plays.
 - HD textures from a player's Dolphin pack: in the pawn shop and the frozen railway yard with the same frame times as
   without them, and in 24 recorded frames, which are unchanged without a pack.
