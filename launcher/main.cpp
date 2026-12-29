@@ -157,7 +157,7 @@ std::string find_dol(const std::string& root) {
 int main(int argc, char** argv) {
   Options opt = parse(argc, argv);
   shsm::log_init(opt.log.empty() ? nullptr : opt.log.c_str());
-  SHSM_INFO("Silent Hill: Shattered Memories (SHLPA4), native build");
+  SHSM_INFO("Silent Hill: Shattered Memories (%s), native build", shsm::title::american() ? "R5WEA4" : "SHLPA4");
   SHSM_INFO("gamedata=%s user=%s headless=%d seconds=%.1f vulkan=%d generated=%d", opt.gamedata.c_str(),
            opt.userdata.c_str(), opt.headless, opt.seconds, SHSM_HAVE_VULKAN, SHSM_HAVE_GENERATED);
   if (const char* m = std::getenv("RECOMPLAUNCHER_MODE"); m && !std::strcmp(m, "bigpicture")) _putenv_s("SHSM_FULLSCREEN", "1");

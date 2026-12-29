@@ -231,10 +231,10 @@ bool token_irq_unheard() {
   struct Word {
     uint32_t off, code;
   };
-  static constexpr Word kCode[] = {{0x18, 0x800DC8A8},   // lwz r0, callback(r13)
+  static const Word kCode[] = {{0x18, 0x800D0000 | sym::sda(sym::GXTokenCallback)},   // lwz r0, callback(r13)
                                    {0x20, 0x2C000000},   // cmpwi r0, 0
                                    {0x28, 0x41820034},   // beq: to the acknowledgement
-                                   {0x5C, 0x806DC858},   // lwz r3, __peReg(r13)
+                                   {0x5C, 0x806D0000 | sym::sda(sym::GXPeRegs)},   // lwz r3, __peReg(r13)
                                    {0x60, 0xA003000A},   // lhz r0, 0xA(r3)
                                    {0x64, 0x60000004},   // ori r0, r0, 4
                                    {0x68, 0xB003000A}};  // sth r0, 0xA(r3)
@@ -248,7 +248,7 @@ bool token_irq_unheard() {
   }();
   if (!on) return false;
   const auto word = [](uint32_t a) { return *reinterpret_cast<const volatile uint32_t*>(host(a)); };
-  return word(kIrqTable + 4 * kIrqToken) == bswap32(sym::GXTokenInterruptHandler) && !word(sym::r13 - 0x3758u);
+  return word(kIrqTable + 4 * kIrqToken) == bswap32(sym::GXTokenInterruptHandler) && !word(sym::GXTokenCallback);
 }
 
 void interrupts_init() {

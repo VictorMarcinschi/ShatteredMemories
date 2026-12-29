@@ -1,0 +1,38 @@
+# HLE replacements for R5WEA4 sys/main.dol: <address> <shsm::hle function> [wrap|after]. Addresses only.
+# Context switching: the scheduler stays recompiled, the switch is a fiber switch.
+0x8021A790 SelectThread
+0x80213920 OSLoadContext
+0x802138A0 OSSaveContext
+# Debug output into the runtime log.
+0x80213EA0 OSReport
+0x80213F20 OSPanic
+0x80216010 OSFatal
+# DSP boot handshake: the DSP is the native AX mixer.
+0x80212CE0 __OSInitAudioSystem
+0x80212EB0 __OSStopAudioSystem
+# Real-mode call for BAT setup: no MMU in the runtime.
+0x802184F0 RealMode
+# The pointer's sample history above 100 pictures a second (runtime/input/game_fixes.cpp).
+0x80009DD0 pointer_history after
+# The one-second wait for the graphics unit, counted in retraces (runtime/os/unlock.cpp).
+0x802AE260 gpu_wait_tick wrap
+# The height map that hides snowflakes under roofs, read before it has arrived (runtime/os/snow.cpp).
+0x8009544C snow_test wrap
+0x8009561C snow_map_drawn after
+0x802AEBD4 snow_map_copy wrap
+0x800AD80C cutscene_update after
+0x800B3B84 cutscene_sound_position after
+0x800B2ED4 cutscene_sound_read after
+# The object of a memento turns with the remote: the mouse does it while one is shown (runtime/input/game_fixes.cpp).
+0x800D558C memento_shown after
+# A pursuer holds Harry and the game waits for a swing of the hands: sticks, keys and mouse throw (runtime/input/game_fixes.cpp).
+0x8005D31C throw_input wrap
+# The main menu's line "Quit to Desktop" (runtime/input/main_menu.cpp): a button is entered, left, clicked; a canvas goes.
+0x8010E0D0 menu_button_enter wrap
+0x8010E164 menu_button_leave wrap
+0x8010E3A0 menu_button_click wrap
+0x801089AC menu_canvas_gone wrap
+0x8010EC10 menu_canvas_gone wrap
+# Tests: a new game starts at another place, all mementos in the box (runtime/os/start_point.cpp).
+0x80031020 start_point wrap
+0x801674EC memento_collected wrap

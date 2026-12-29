@@ -11,6 +11,7 @@
 //   twl / twr twist, swl / swr / swf / swb swing both hands left / right / forwards / back;
 //   "ax" "ay" "az" / "nax" "nay" "naz" = g: raw remote / Nunchuk acceleration on top of rest.
 #include "input/input.h"
+#include "os/title_symbols.h"
 
 #include <windows.h>
 
@@ -171,7 +172,7 @@ void motion_trace() {
     return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
   };
   auto ok = [](uint32_t a) { return (a >= 0x80000000u && a < 0x81800000u) || (a >= 0x90000000u && a < 0x94000000u); };
-  const uint32_t obj = u(0x8052AF00u);
+  const uint32_t obj = u(sym::MotionObject);
   if (!f || !ok(obj)) return;
   for (int d = 0; d < 2; ++d) {
     const uint32_t q = obj + 0xC + 0x34 * d, map = u(q + 8), pos = u(q + 0x10), n = u(q + 0x18);
@@ -370,14 +371,14 @@ static uint32_t word_at(uint32_t a) {
 }
 static bool is_object(uint32_t a) { return (a >= 0x80000000u && a < 0x817F0000u) || (a >= 0x90000000u && a < 0x93FF0000u); }
 bool dial_grabbed() {
-  const uint32_t obj = word_at(0x8052AF00u);
+  const uint32_t obj = word_at(sym::MotionObject);
   return is_object(obj) && *host(obj + 0x5139) == 1;
 }
 static bool memento_in_view() { return g_memento_tick && g_ticks - g_memento_tick < 15; }
 // The phone's mode, 0 while it is away: the interface (SDA 0x8052BAD0) keeps the last PhoneModeChanged (0x800EB0A8).
 bool phone_out() {
-  const uint32_t ui = word_at(0x8052BAD0u);
-  return is_object(ui) && word_at(ui + 0x6AC) != 0;
+  const uint32_t ui = word_at(sym::UiObject);
+  return is_object(ui) && word_at(ui + sym::UiPhoneMode) != 0;
 }
 void memento_shown() { g_memento_tick = g_ticks; }
 uint32_t throw_wanted() {

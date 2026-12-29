@@ -41,3 +41,41 @@ WPADDecryptExtension 0x8028B790
 WPADChannelBlocks 0x804F3170
 WPADExtXorTable 0x92C
 WPADExtAddTable 0x924
+# The disc (runtime/os/title.h).
+TitleIdLow 0x53484C50
+Region 0x1
+# The game itself: what the fixes in runtime/ read and change. A fix checks the code around its address first.
+GXTokenCallback 0x8052CD48
+GXPeRegs 0x8052CCF8
+RemoteSleepMinutes 0x8052CEAE
+RemoteSleepRead 0x8027FD24
+PointerLoopEnd 0x80009E74
+PointerData 0x804596C0
+Controls 0x804591F0
+ThrowReadFirst 0x8005E308
+ThrowReadLast 0x8005E384
+ThrowReadCaught 0x8005F458
+PullRead 0x8005FD50
+MotionObject 0x8052AF00
+UiObject 0x8052BAD0
+TextTable 0x806B478C
+CanvasClass 0x803F5ED0
+ButtonClass 0x803F5CA0
+TextClass 0x803F5DB8
+ButtonEnter 0x8010EDF4
+ButtonLeave 0x8010EE88
+ButtonClick 0x8010F0C4
+CanvasGone1 0x801096D0
+CanvasGone2 0x8010F934
+SnowTest 0x80095724
+SnowList 0x8052B4A0
+RasterExtension 0x8052D070
+ClockMinStep 0x80530834
+GpuWaitSet 0x802AFBDC
+GpuWaitLeft 0x8052D034
+FrameTime 0x804938C0
+# Places in the objects of the interface and the cutscenes, which are laid out differently on the two discs.
+UiPage 0x15BC
+UiPhoneMode 0x6AC
+CutsceneClock 0x704
+CutsceneSoundHeld 0x715

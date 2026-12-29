@@ -4,9 +4,10 @@
 pointers. No interpreter and no code made at run time: code that was missed stops the game with a message.
 
 - `src/ppc_decode.cpp` decoder, `src/analysis.cpp` finds functions and switch tables, `src/codegen.cpp` writes C++.
-- `config/SHLPA4/analysis.txt`: hand-made corrections (data inside code, function starts).
-- `config/SHLPA4/hle.txt`: functions replaced by the runtime (thread switch, debug output, DSP start).
-- `config/SHLPA4/symbols.txt`: names of library functions the runtime needs.
+- `config/<disc>/`, one folder for each disc (SHLPA4 Europe, R5WEA4 USA), chosen by the set-up:
+- `config/<disc>/analysis.txt`: hand-made corrections (data inside code, function starts).
+- `config/<disc>/hle.txt`: functions replaced by the runtime (thread switch, debug output, DSP start).
+- `config/<disc>/symbols.txt`: names of library functions the runtime needs, and the places in the game its fixes use.
 
 These files hold addresses, names and hashes, never game code. Generated code uses the addresses the program is
 loaded at. It checks for interrupts at the end of every loop pass.

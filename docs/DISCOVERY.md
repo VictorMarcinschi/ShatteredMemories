@@ -1,6 +1,7 @@
 # How the game is built
 
-Facts about the PAL disc, SHLPA4. Addresses and counts only.
+Facts about the PAL disc, SHLPA4; the addresses below are that disc's. The American disc has its own section. Addresses and
+counts only.
 
 | | |
 |---|---|
@@ -9,6 +10,16 @@ Facts about the PAL disc, SHLPA4. Addresses and counts only.
 | Libraries | Nintendo's RVL SDK of February 2009, FMOD for sound |
 | Data | `files/data.arc` (1.5 GB) and `files/igc.arc` (1.4 GB), movies in `files/MOVIES` |
 | Code | 13,998 functions, 999,413 instructions, 310 switch tables, no code left untranslated |
+
+## The American disc, R5WEA4
+
+The same game built again: 13,984 functions, 997,946 instructions, 309 switch tables. 13,923 functions have a partner on the
+PAL disc, 13,760 of them with the same instructions (`tools/dol/port_title.py`). Title 00010000 / `R5WE`, IOS 53, NTSC.
+Languages: English, French, Spanish; asked for another one it stays English.
+
+Its addresses are in `tools/recomp/config/R5WEA4/symbols.txt`, under the same names as the PAL disc's. Two objects are laid
+out differently, so places in them are listed there too: the cutscene is 4 bytes shorter (clock +0x700, not +0x704), the
+interface 8 bytes (page +0x15B4, not +0x15BC; phone mode +0x6A4, not +0x6AC).
 
 ## Main loop and clock
 

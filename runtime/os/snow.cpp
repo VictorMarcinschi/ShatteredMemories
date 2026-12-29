@@ -15,10 +15,11 @@
 #include "cpu/guest.h"
 #include "gpu/renderer.h"
 #include "os/guest_call.h"
+#include "os/title_symbols.h"
 
 namespace shsm::hle {
 namespace {
-constexpr uint32_t kTest = 0x80095724, kList = 0x8052B4A0, kRasterExt = 0x8052D070;
+const uint32_t kTest = sym::SnowTest, kList = sym::SnowList, kRasterExt = sym::RasterExtension;
 constexpr uint32_t kZ16 = 0x13, kRing = 64;
 struct Map {
   uint32_t addr = 0, asked = 0, base = 0;  // copies asked for; the landed count when this map was first seen

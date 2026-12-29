@@ -272,30 +272,34 @@ uint8_t wanted_language() {
   return e && *e >= '1' && *e <= '5' && !e[1] ? uint8_t(*e - '0') : 0;
 }
 
-// Puts the language into a SYSCONF that is there already; everything else in it stays.
-void update_language(const fs::path& path, uint8_t lang) {
+// Puts one byte into a SYSCONF that is there already; everything else in it stays. what: for the log.
+void update_sysconf(const fs::path& path, const char (&item)[8], uint8_t value, const char* what) {
   FILE* f = _wfopen(path.c_str(), L"r+b");
   if (!f) {
-    log_write(LogLevel::Error, "NAND: cannot open %s: the language stays as it is", path.string().c_str());
+    log_write(LogLevel::Error, "NAND: cannot open %s: the %s stays as it is", path.string().c_str(), what);
     return;
   }
   std::vector<uint8_t> d(0x4000);
   const size_t size = std::fread(d.data(), 1, d.size(), f);
-  static const char kName[] = {(3 << 5) | 6, 'I', 'P', 'L', '.', 'L', 'N', 'G'};  // a byte, a name of 7 letters
+  char name[8] = {(3 << 5) | 6};  // a byte, a name of 7 letters
+  std::memcpy(name + 1, item, 7);
   size_t at = 0;
   if (size == d.size() && !std::memcmp(d.data(), "SCv0", 4))
     for (uint32_t i = 0, n = d[4] << 8 | d[5]; i < n && 8 + 2 * i <= size && !at; ++i) {
       const size_t p = size_t(d[6 + 2 * i]) << 8 | d[7 + 2 * i];
-      if (p + sizeof kName < size && !std::memcmp(&d[p], kName, sizeof kName)) at = p + sizeof kName;
+      if (p + sizeof name < size && !std::memcmp(&d[p], name, sizeof name)) at = p + sizeof name;
     }
   bool ok = at != 0;
-  if (ok && d[at] != lang) {
-    ok = !std::fseek(f, long(at), SEEK_SET) && std::fputc(lang, f) != EOF;
-    if (ok) log_write(LogLevel::Info, "NAND: language %u -> %u", d[at], lang);
+  if (ok && d[at] != value) {
+    ok = !std::fseek(f, long(at), SEEK_SET) && std::fputc(value, f) != EOF;
+    if (ok) log_write(LogLevel::Info, "NAND: %s %u -> %u", what, d[at], value);
   }
   if (std::fclose(f)) ok = false;
-  if (!ok) log_write(LogLevel::Error, "NAND: %s: the language could not be set", path.string().c_str());
+  if (!ok) log_write(LogLevel::Error, "NAND: %s: the %s could not be set", path.string().c_str(), what);
 }
+
+uint8_t video_mode() { return title::american() ? 0 : 1; }   // NTSC, PAL
+uint8_t region_code() { return title::american() ? 1 : 2; }  // USA, EUR (WiiBrew: JPN 0 ... CHN 11)
 
 // SYSCONF as written by the system menu, with the settings the port uses:
 // the player's language, 16:9, EuRGB60, progressive, stereo, sensor bar below the screen.
@@ -346,8 +350,8 @@ std::vector<uint8_t> make_sysconf() {
       {"NET.WCFG", LONG, be(0, 4)},  // WiiConnect24 off
       {"NET.WCPC", BOOL, {0}},
       {"DEV.BTM", BYTE, {0}},        // production boot mode
-      {"DEV.VIM", BYTE, {1}},        // PAL
-      {"DEV.CTC", BYTE, {2}},        // region code EUR (WiiBrew: JPN 0 ... CHN 11)
+      {"DEV.VIM", BYTE, {video_mode()}},
+      {"DEV.CTC", BYTE, {region_code()}},
       {"DEV.DSM", BYTE, {0}},
       {"WWW.RST", BYTE, {0}},
   };
@@ -409,8 +413,11 @@ void ensure_system_files() {
       std::fclose(f);
       log_write(LogLevel::Info, "NAND: wrote %s", sc.string().c_str());
     }
-  } else if (const uint8_t lang = wanted_language()) {
-    update_language(sc, lang);
+  } else {
+    if (const uint8_t lang = wanted_language()) update_sysconf(sc, "IPL.LNG", lang, "language");
+    // the folder may have been used with the other disc
+    update_sysconf(sc, "DEV.VIM", video_mode(), "video mode");
+    update_sysconf(sc, "DEV.CTC", region_code(), "region");
   }
 }
 
@@ -546,7 +553,7 @@ class FsDevice : public Handle {
 };
 
 // ---- /dev/es (WiiBrew "/dev/es") ------------------------------------------------------------
-constexpr uint64_t kTitleId = title::kTitleId;  // from the DATA partition TMD (os/title.h)
+const uint64_t kTitleId = title::title_id();  // from the DATA partition TMD (os/title.h)
 
 std::vector<uint8_t> slurp_file(const fs::path& p) {
   std::vector<uint8_t> b;
@@ -615,8 +622,15 @@ class Es : public Handle {
 // bytes, XOR with a key starting at 0x73B5DBFA rotated left by one bit per byte.
 void write_setting_txt() {
   fs::path p = nand_path("/title/00000001/00000002/data/setting.txt");
-  if (fs::exists(p)) return;
-  const char* text =
+  const char* text = title::american() ?
+      "AREA=USA\r\n"
+      "MODEL=RVL-001(USA)\r\n"
+      "DVD=0\r\n"
+      "MPCH=0x7FFE\r\n"
+      "CODE=LU\r\n"
+      "SERNO=000000000\r\n"
+      "VIDEO=NTSC\r\n"
+      "GAME=US\r\n" :
       "AREA=EUR\r\n"
       "MODEL=RVL-001(EUR)\r\n"
       "DVD=0\r\n"
@@ -631,6 +645,12 @@ void write_setting_txt() {
   for (auto& ch : b) {
     ch ^= uint8_t(key);
     key = (key << 1) | (key >> 31);
+  }
+  if (FILE* f = _wfopen(p.c_str(), L"rb")) {  // there, and for this disc's region?
+    std::vector<uint8_t> have(0x101);
+    have.resize(std::fread(have.data(), 1, have.size(), f));
+    std::fclose(f);
+    if (have == b) return;
   }
   fs::create_directories(p.parent_path());
   FILE* f = _wfopen(p.c_str(), L"wb");

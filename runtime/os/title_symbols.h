@@ -1,6 +1,6 @@
 // Title addresses the runtime needs (tools/recomp/config/<title>/symbols.txt, emitted by the
 // recompiler into generated/title_symbols.cpp). A name missing from the title config is a link
-// error, not a silent zero. Only SDK / OS addresses live here until game hooks are mapped.
+// error, not a silent zero. The names from TitleIdLow on belong to the game itself; the discs differ in all of them.
 #pragma once
 #include <cstdint>
 
@@ -14,6 +14,15 @@ extern const uint32_t RunQueue, RunQueueBits, RunQueueHint, Reschedule, SwitchTh
 extern const uint32_t DBInit, OSExceptionInit, __OSDispatchInterrupt, __OSInterruptInit, __OSSetInterruptHandler, __OSUnmaskInterrupts,
     DecrementerExceptionCallback, GXTokenInterruptHandler, __OSInitAlarm, OSCreateAlarm, OSSetAlarm, __AIClockInit;
 extern const uint32_t WPADChannelBlocks, WPADDecryptExtension, WPADExtAddTable, WPADExtXorTable;
+extern const uint32_t TitleIdLow, Region;  // Region as in SYSCONF's IPL / DVD region: 0 USA, 1 Europe (os/title.h)
+extern const uint32_t GXTokenCallback, GXPeRegs, RemoteSleepMinutes, RemoteSleepRead;
+extern const uint32_t PointerLoopEnd, PointerData, Controls, ThrowReadFirst, ThrowReadLast, ThrowReadCaught, PullRead, MotionObject;
+extern const uint32_t UiObject, TextTable, CanvasClass, ButtonClass, TextClass, ButtonEnter, ButtonLeave, ButtonClick, CanvasGone1, CanvasGone2;
+extern const uint32_t SnowTest, SnowList, RasterExtension, ClockMinStep, GpuWaitSet, GpuWaitLeft, FrameTime;
+extern const uint32_t UiPage, UiPhoneMode, CutsceneClock, CutsceneSoundHeld;  // offsets
+
+// The low half of a load relative to r13, as the compiler writes the address of a small variable.
+inline uint32_t sda(uint32_t address) { return (address - r13) & 0xFFFF; }
 }  // namespace shsm::sym
 
 namespace shsm::os {

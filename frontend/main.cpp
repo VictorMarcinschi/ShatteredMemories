@@ -378,7 +378,7 @@ struct App {
   void choose_disc(bool folder) {
     std::string disc;
     if (folder ? pick_folder(hwnd, "The extracted DATA partition of your disc (the folder with sys and files)", &disc)
-               : pick_disc_image(hwnd, "Your disc image of Silent Hill: Shattered Memories (Wii, PAL)", &disc)) {
+               : pick_disc_image(hwnd, "Your disc image of Silent Hill: Shattered Memories (Wii, Europe or USA)", &disc)) {
       setup.start(paths, disc, pack, {true, true, true});  // the page says so
       sel = 0;
     }
@@ -523,7 +523,7 @@ struct App {
     };
     if (setup.state == Setup::kIdle || setup.state == Setup::kFailed) {
       para("This program contains nothing from the game. It turns your own copy into a Windows program, on this PC, once.", kText);
-      para("You need the PAL disc of the Wii game (SHLPA4): a disc image (ISO, RVZ, WBFS), or the folder of its extracted Data Partition.", kText);
+      para("You need the European or the American disc of the Wii game (SHLPA4, R5WEA4): a disc image (ISO, RVZ, WBFS), or the folder of its extracted Data Partition.", kText);
       para("The game is compiled on this PC. The set-up downloads what is missing into the game's folder: Microsoft's compiler and SDK "
            "(130 MB) and Dolphin's disc tool (20 MB). Nothing is installed in Windows. Choosing your disc accepts Microsoft's licences.", kText);
       if (setup.state == Setup::kFailed) para(setup.text, kRed);
@@ -771,7 +771,7 @@ int previews(App& app, const std::string& dir) {
   shot("setup");
   app.setup.state = Setup::kRunning, app.setup.text = "Compiling the game: 412 of 640 files", app.setup.progress = 0.62f;
   shot("setup_running");
-  app.setup.state = Setup::kFailed, app.setup.text = "sys/main.dol is not the PAL version of the game.";
+  app.setup.state = Setup::kFailed, app.setup.text = "This is the disc RSBE01. The game needs the European (SHLPA4) or the American disc (R5WEA4) of Silent Hill: Shattered Memories for the Wii.";
   shot("setup_failed");
   return bad ? 1 : 0;
 }

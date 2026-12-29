@@ -34,7 +34,7 @@ Environment variables. `SHSM_PC_DEFAULTS=0` leaves out the PC's defaults and the
 | `SHSM_CUTSCENE_DEBUG=1`, `SHSM_CUTSCENE_CAPTURE=<s,s>` | a cutscene's clock in the log; captures at these seconds |
 | `SHSM_AUDIO_DUMP=<file>` | writes the sound to a WAV file |
 | `SHSM_MUTE=1`, `2` | no sound device; a sound device that plays silence |
-| `SHSM_LANGUAGE=1` to `5` | the console's language ("Language"): English, German, French, Spanish, Italian; written into the saved `SYSCONF` at each start |
+| `SHSM_LANGUAGE=1` to `5` | the console's language ("Language"): English, German, French, Spanish, Italian (the American disc has no German and Italian and stays English); written into the saved `SYSCONF` at each start |
 | `SHSM_SOUND_DELAY=<ms>` | cutscenes wait this much longer (or, below 0, shorter) than measured for their sound ("Cutscene Sound Delay"); default 0 |
 | `SHSM_LIP_SYNC=0` | cutscenes follow the mixer, not what is heard |
 | `SHSM_START=<zone>,<filter>,<link>` | tests: a new game starts at this place |

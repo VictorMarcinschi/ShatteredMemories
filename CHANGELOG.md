@@ -1,5 +1,9 @@
 # Changes
 
+## Next version
+
+- The American disc (R5WEA4) works too, in English, French and Spanish. One folder holds the game of one disc.
+
 ## 0.1.16
 
 - Saving no longer gets stuck when another program, such as a virus scanner or a cloud drive, holds the save file for a

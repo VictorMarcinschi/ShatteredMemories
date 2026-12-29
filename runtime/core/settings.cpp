@@ -14,7 +14,7 @@ namespace shsm::settings {
 const std::vector<Setting>& table() {
   static const std::vector<Choice> kOnOff = {{"1", "On", "1"}, {"0", "Off", "0"}};
   static const std::vector<Setting> t = {
-      {"game", "language", "SHSM_LANGUAGE", "Language", "The language of the game's texts and menus, from your disc. It changes the next time the game starts.", "en",
+      {"game", "language", "SHSM_LANGUAGE", "Language", "The language of the game's texts and menus, from your disc. The American disc has English, French and Spanish only. It changes the next time the game starts.", "en",
        {{"en", "English", "1"}, {"de", "Deutsch", "2"}, {"fr", "Français", "3"}, {"es", "Español", "4"}, {"it", "Italiano", "5"}}},
       {"video", "resolution", "SHSM_RES_SCALE", "Resolution",
        "What the game is drawn at. The Wii drew 640 x 480; Match Display follows your monitor, up to 4K.", "auto",

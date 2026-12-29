@@ -5,7 +5,7 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your PAL disc of Silent Hill: Shattered Memories (Wii, SHLPA4): the disc image, or its extracted Data Partition.",
+      "label": "Your disc of Silent Hill: Shattered Memories (Wii, Europe SHLPA4 or USA R5WEA4): the disc image, or its extracted Data Partition.",
       "help": "ISO, RVZ, WBFS, CISO, GCZ or WIA, or the folder with sys and files. The set-up checks every file and keeps its own copy (3.5 GB).",
       "formats": [
         {
@@ -26,7 +26,8 @@
       "check": {
         "file": "sys/main.dol",
         "ids": [
-          "SHLPA4"
+          "SHLPA4",
+          "R5WEA4"
         ]
       },
       "dumps": [
@@ -34,6 +35,11 @@
           "name": "Europe",
           "size": 4699979776,
           "crc32": "28b32771"
+        },
+        {
+          "name": "USA",
+          "size": 4699979776,
+          "crc32": "23e2a1ff"
         }
       ]
     },
@@ -144,7 +150,7 @@
     {
       "id": "language",
       "label": "Language",
-      "help": "The language of the game's texts and menus, from your disc. It changes the next time the game starts.",
+      "help": "The language of the game's texts and menus, from your disc. The American disc has English, French and Spanish only. It changes the next time the game starts.",
       "group": "Game",
       "choices": [
         {

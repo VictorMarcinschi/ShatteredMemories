@@ -17,13 +17,15 @@
 #include "core/log.h"
 #include "cpu/guest.h"
 #include "input/input.h"
+#include "os/title_symbols.h"
 
 namespace shsm::input {
 namespace {
-constexpr uint32_t kUi = 0x8052BAD0, kPageAt = 0x15BC;  // the menus' object; in it: the page that is up
+const uint32_t kUi = sym::UiObject, kPageAt = sym::UiPage;  // the menus' object; in it: the page that is up
 constexpr uint32_t kPage = 0xCBE17BFC, kPlay = 0x7CE9FE11, kOptions = 0xA942CDCD;  // UI_MainMenu and its two buttons
-constexpr uint32_t kCanvasClass = 0x803F5ED0, kButtonClass = 0x803F5CA0, kTextClass = 0x803F5DB8;
-constexpr uint32_t kTextPlay = 0xAB50F90B, kTexts = 0x806B478C;  // hint_texts.cpp
+const uint32_t kCanvasClass = sym::CanvasClass, kButtonClass = sym::ButtonClass, kTextClass = sym::TextClass;
+constexpr uint32_t kTextPlay = 0xAB50F90B;
+const uint32_t kTexts = sym::TextTable;  // hint_texts.cpp
 
 constexpr uint32_t kRoom = kMainMenuRoom;  // up to 0x80003000
 constexpr uint32_t kButton = kRoom, kCanvas = kButton + 0xB0, kPart = kCanvas + 0x70, kPartSize = 0x90, kParts = 3;
@@ -84,9 +86,9 @@ uint32_t line_of(CPU& c, uint32_t canvas, uint32_t name) {
 }
 
 bool code_is_known(CPU& c) {
-  const bool same = rd32(c, kButtonClass + 0x54) == 0x8010EDF4 && rd32(c, kButtonClass + 0x58) == 0x8010EE88 &&
-                    rd32(c, kButtonClass + 0x5C) == 0x8010F0C4 && rd32(c, kCanvasClass + 0x2C) == 0x801096D0 &&
-                    rd32(c, kCanvasClass + 0x30) == 0x8010F934;
+  const bool same = rd32(c, kButtonClass + 0x54) == sym::ButtonEnter && rd32(c, kButtonClass + 0x58) == sym::ButtonLeave &&
+                    rd32(c, kButtonClass + 0x5C) == sym::ButtonClick && rd32(c, kCanvasClass + 0x2C) == sym::CanvasGone1 &&
+                    rd32(c, kCanvasClass + 0x30) == sym::CanvasGone2;
   if (!same) log_write(LogLevel::Error, "main menu: not the classes this is for: no line to quit");
   return same;
 }

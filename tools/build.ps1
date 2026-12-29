@@ -1,11 +1,13 @@
 # Configure and build inside the VS developer shell (clang-cl + Ninja from the VS install).
-#   tools\build.ps1 [-Config Debug|Release] [-Jobs N] [-Target shsm_game] [-Tools folder]
+#   tools\build.ps1 [-Config Debug|Release] [-Jobs N] [-Target shsm_game] [-Tools folder] [-Disc R5WEA4]
 # -Tools: the folder tools\toolchain.ps1 filled, instead of Visual Studio.
+# -Disc: the game of a second disc beside the first, for development: from generated_<disc>\ into build\<config>-<disc>\.
 param(
   [ValidateSet('Debug', 'Release', 'Trace')][string]$Config = 'Debug',
   [int]$Jobs = 6,
   [string]$Target = '',
-  [string]$Tools = ''
+  [string]$Tools = '',
+  [ValidatePattern('^\w*$')][string]$Disc = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -26,21 +28,23 @@ if ($Tools) {
 # VULKAN_SDK machine-wide; shells started before the install lack it.
 if (-not $env:VULKAN_SDK) { $env:VULKAN_SDK = [Environment]::GetEnvironmentVariable('VULKAN_SDK', 'Machine') }
 $preset = $Config.ToLower()
+$out = if ($Disc) { "build\$preset-$Disc" } else { "build\$preset" }
 Push-Location $root
 try {
   # Builds run below normal priority so they never starve a running game or the desktop.
   [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal'
   # CMake keeps the paths of the compiler it was first given: another one starts a new cache.
-  $cache = "build\$preset\CMakeCache.txt"
+  $cache = "$out\CMakeCache.txt"
   $compiler = (Get-Command clang-cl).Source.Replace('\', '/')
-  $files = @(Get-ChildItem "build\$preset\CMakeFiles\*\CMakeCXXCompiler.cmake" -ErrorAction SilentlyContinue)
+  $files = @(Get-ChildItem "$out\CMakeFiles\*\CMakeCXXCompiler.cmake" -ErrorAction SilentlyContinue)
   if ((Test-Path $cache) -and -not ($files | Select-String -SimpleMatch "set(CMAKE_CXX_COMPILER `"$compiler`")")) {
     Remove-Item $cache
     $files | ForEach-Object { Remove-Item -LiteralPath $_.DirectoryName -Recurse -Force }
   }
-  cmake --preset $preset
+  $own = if ($Disc) { '-B', $out, "-DSHSM_GENERATED_DIR=$($root.Replace('\', '/'))/generated_$Disc" } else { @() }
+  cmake --preset $preset @own
   if ($LASTEXITCODE) { throw "configure failed ($LASTEXITCODE)" }
-  $buildArgs = @('--build', '--preset', $preset, '--parallel', $Jobs)
+  $buildArgs = @('--build', $out, '--parallel', $Jobs)
   if ($Target) { $buildArgs += @('--target', $Target) }
   cmake @buildArgs
   if ($LASTEXITCODE) { throw "build failed ($LASTEXITCODE)" }

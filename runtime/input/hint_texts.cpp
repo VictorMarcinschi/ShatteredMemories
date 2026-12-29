@@ -13,10 +13,11 @@
 #include "core/log.h"
 #include "cpu/guest.h"
 #include "input/input.h"
+#include "os/title_symbols.h"
 
 namespace shsm::input {
 namespace {
-constexpr uint32_t kTable = 0x806B478C;                        // the address of the table
+const uint32_t kTable = sym::TextTable;                        // the address of the table
 constexpr uint32_t kRoom = 0x80001800, kRoomEnd = kMainMenuRoom;  // free
 constexpr uint32_t kHolds[] = {0x354DAE90, 0xECD1DEA7, 0x35A8A6F6, 0xB6CF4214, 0xE0431C86, 0x355026A7, 0x093F8735};
 constexpr uint32_t kTilt = 0x8AC564BC;   // the picture beside "Tilt"

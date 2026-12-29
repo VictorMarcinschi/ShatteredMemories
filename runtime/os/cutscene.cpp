@@ -16,6 +16,7 @@
 #include "gx/present.h"
 #include "hw/timebase.h"
 #include "os/guest_call.h"
+#include "os/title_symbols.h"
 
 namespace shsm::hle {
 namespace {
@@ -110,7 +111,7 @@ void cutscene_update(CPU& c, uint32_t s, uint32_t, uint32_t) {
   static double anim = 0;
   const uint32_t d = rd32(c, s);
   if (!d || d < 0x80000000) return;
-  const float clock = f32(c, s + 0x704), rate = f32(c, s + 0x6DC), dt = f32(c, 0x804938C0);
+  const float clock = f32(c, s + sym::CutsceneClock), rate = f32(c, s + 0x6DC), dt = f32(c, sym::FrameTime);
   const uint64_t now = hw::tb_now();
   if (s != cur || clock < prev) {
     cur = s;
@@ -154,7 +155,7 @@ void cutscene_update(CPU& c, uint32_t s, uint32_t, uint32_t) {
   if (count) log_write(LogLevel::Info, "cutscene: sound %.3f, %d animations at %.3f to %.3f, out %.0f ms later (device %.0f), heard %.0f", g_sound_ms / 1000.0,
                        count, lo, hi, audio::audio_out_delay_ms(), audio::audio_out_device_ms(), audio::audio_out_heard_ms());
   log_write(LogLevel::Info, "cutscene: clock %.3f, time %.3f, animations %.3f, rate %.3f, dt %.4f, slowed %.2f, sped up %.2f, sound held %u, sound at %.3f, frames out %llu, delay %.0f ms",
-            clock, double(now - t0) / hw::kTimebaseHz, anim, rate, dt, slow, fast, rd8(c, s + 0x715), g_sound_ms / 1000.0,
+            clock, double(now - t0) / hw::kTimebaseHz, anim, rate, dt, slow, fast, rd8(c, s + sym::CutsceneSoundHeld), g_sound_ms / 1000.0,
             (unsigned long long)audio::audio_out_pushed(), audio::audio_out_delay_ms());
 }
 

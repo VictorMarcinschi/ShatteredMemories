@@ -40,7 +40,7 @@ grain over the whole screen. The game's button hints keep showing the buttons yo
 
 ## How it works
 
-`tools/recomp/config/SHLPA4/texture_hashes.txt` lists the hashes of the disc's textures; `tools/setup.ps1` compares a pack's names with it.
+`tools/recomp/config/<disc>/texture_hashes.txt` lists the hashes of the disc's textures; `tools/setup.ps1` compares a pack's names with it.
 
 Dolphin's names hold the size, the XXH64 hash of a texture's first level, that of the palette entries it uses, and its GX format.
 

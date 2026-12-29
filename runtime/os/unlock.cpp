@@ -12,10 +12,12 @@
 
 #include "core/log.h"
 #include "hw/vi.h"
+#include "os/title_symbols.h"
 
 namespace shsm::os {
 namespace {
-constexpr uint32_t kMinStep = 0x80530834, kMinStepWas = 0x3C888889;  // 1/60 s
+const uint32_t kMinStep = sym::ClockMinStep;
+constexpr uint32_t kMinStepWas = 0x3C888889;  // 1/60 s
 constexpr uint32_t kMinStepNow = 0x3A83126F;                         // 1/1000 s
 }  // namespace
 
@@ -44,7 +46,8 @@ namespace shsm::hle {
 // moment (the first pictures at boot) was taken for a hang. This runs before the countdown in the retrace callback
 // 0x802AF950 and gives back the retraces above 60 per second.
 bool gpu_wait_tick(CPU& c) {
-  constexpr uint32_t kSet = 0x802AFBDC, kSetWas = 0x3800003C, kLeft = 0x8052D034;
+  constexpr uint32_t kSetWas = 0x3800003C;
+  const uint32_t kSet = sym::GpuWaitSet, kLeft = sym::GpuWaitLeft;
   static const uint32_t hz = [&] {
     if (hw::vi_field_rate() <= 60) return 0u;
     if (rd32(c, kSet) == kSetWas) return hw::vi_field_rate();

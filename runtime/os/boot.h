@@ -4,6 +4,7 @@
 #include <string>
 
 #include "cpu/guest.h"
+#include "os/title.h"
 
 namespace shsm::os {
 
@@ -11,8 +12,8 @@ struct BootOptions {
   std::string disc_root;  // extracted partition root (contains sys/ and files/)
   // 0x800000CC: 0 NTSC, 1 PAL, 2 MPAL, 5 EURGB60. The SDK's VIInit combines it with the VI
   // format the IPL left in DCR: 5, or 1 with NTSC timing, gives EuRGB60, what a PAL console with
-  // IPL.E60 runs.
-  uint32_t tv_format = 5;
+  // IPL.E60 runs. The American disc is for NTSC consoles only.
+  uint32_t tv_format = title::american() ? 0 : 5;
 };
 
 // Writes the low-memory globals, copies the disc header, bi2 and FST into MEM1 (as the

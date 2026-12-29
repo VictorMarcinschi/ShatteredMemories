@@ -12,12 +12,15 @@
 #include "core/log.h"
 #include "cpu/guest.h"
 #include "input/input.h"
+#include "os/title_symbols.h"
 
 namespace shsm::hle {
 namespace {
-constexpr uint32_t kBranch = 0x80009E74, kBranchWas = 0x4181FFD4;
-constexpr uint32_t kData = 0x804596C0;  // u8 connected; + 8 samples[16]; + 0xB08 samples held; + 0xB0C new ones
-constexpr uint32_t kSamples = kData + 8, kSize = 0xB0, kCount = 16;
+const uint32_t kBranch = sym::PointerLoopEnd;
+constexpr uint32_t kBranchWas = 0x4181FFD4;
+const uint32_t kData = sym::PointerData;  // u8 connected; + 8 samples[16]; + 0xB08 samples held; + 0xB0C new ones
+const uint32_t kSamples = kData + 8;
+constexpr uint32_t kSize = 0xB0, kCount = 16;
 void pointer_rest(CPU& c);
 }  // namespace
 
@@ -54,10 +57,10 @@ void memento_shown(CPU&, uint32_t, uint32_t, uint32_t) { input::memento_shown();
 // An obstacle to pull down behind him is chosen by 0x8005ADB8 (+0x1464, the way to swing at +0x1468: 1 left, 2 right, away from
 // the side it stands on). The flag at +0x88 pulls it (0x8017E660).
 bool throw_input(CPU& c) {
-  constexpr uint32_t kFlags = 0x804591F0u + 0x70u;
+  const uint32_t kFlags = sym::Controls + 0x70u;
   static const bool on = [&] {
-    const bool same = rd32(c, 0x8005E308) == 0x886E0070 && rd32(c, 0x8005E384) == 0x880E0073;  // reads the first and last flag
-    if (!same) log_write(LogLevel::Error, "throws: 0x8005E308 is not the code this fix is for: off");
+    const bool same = rd32(c, sym::ThrowReadFirst) == 0x886E0070 && rd32(c, sym::ThrowReadLast) == 0x880E0073;  // reads the first and last flag
+    if (!same) log_write(LogLevel::Error, "throws: 0x%08X is not the code this fix is for: off", sym::ThrowReadFirst);
     return same;
   }();
   const uint32_t player = c.r[3];
@@ -76,8 +79,8 @@ bool throw_input(CPU& c) {
     was_caught = now;
   }
   static const bool on2 = [&] {
-    const bool same = rd32(c, 0x8005F458) == 0x880E0075 && rd32(c, 0x8005FD50) == 0x880E0088;
-    if (!same) log_write(LogLevel::Error, "throws: 0x8005F458 is not the code this fix is for: off");
+    const bool same = rd32(c, sym::ThrowReadCaught) == 0x880E0075 && rd32(c, sym::PullRead) == 0x880E0088;
+    if (!same) log_write(LogLevel::Error, "throws: 0x%08X is not the code this fix is for: off", sym::ThrowReadCaught);
     return same;
   }();
   static uint32_t was_obstacle = 0;

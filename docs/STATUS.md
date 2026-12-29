@@ -21,13 +21,18 @@
 - Set-up from an ISO and an RVZ without Dolphin in reach; its disc tool downloaded from dolphin-emu.org, through RecompLauncher.
 - Set-up with the compiler downloaded from Microsoft, on a PC whose Visual Studio and Vulkan SDK were left unused: the game
   has the same machine code as one built with Visual Studio.
+- The American disc (R5WEA4): set-up from a WBFS image; start, menus with "Quit to Desktop", a new profile, a new game up to
+  the first therapy scene, a save made with the European disc continued in the streets, flashlight, walking, the phone's
+  camera, the pause menu; 60 and 120 pictures a second; the first screens in English, French and Spanish.
 - German, French, Spanish and Italian: the first screens, and in Spanish the main menu; switching with a profile that is there.
 
 ## Not checked yet
 
 - The other languages after the main menu. The pause menu's page about holding things still describes the Wii Remote in them.
 - The set-up on a PC that never had Visual Studio.
-- The set-up from WBFS, CISO, GCZ and WIA images.
+- The set-up from CISO, GCZ and WIA images.
+- On the American disc: pursuers, obstacles, dials, mementos, the other phone functions and HD textures. Their addresses were
+  carried over from the European disc by comparing the two programs, but were not tried in play.
 - Most of the game after the first street, and whole chases from start to end.
 - The direction of dials.
 - Controllers in the hand (buttons, vibration), and the sound by ear.

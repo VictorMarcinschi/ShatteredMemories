@@ -132,8 +132,12 @@ bool Wiimote::crypt(uint8_t* p, size_t n, uint32_t off) {
   if (verified < 0) {
     const uint8_t* code = host(sym::WPADDecryptExtension);
     uint64_t h = 0xCBF29CE484222325ull;
-    for (int i = 0; i < 0x40; ++i) h = (h ^ code[i]) * 0x100000001B3ull;
-    verified = h == title::kWpadDecryptHash;  // per title (runtime/os/title.h)
+    for (int i = 0; i < 0x40; ++i) {
+      const int op = code[i & ~3] >> 2;
+      const bool address = (i & 2) && (op == 14 || op == 15);  // addi, lis: where the channel blocks are
+      h = (h ^ (address ? 0 : code[i])) * 0x100000001B3ull;
+    }
+    verified = h == title::kWpadDecryptHash;  // (runtime/os/title.h)
     if (!verified)
       log_write(LogLevel::Error, "wiimote: WPAD decrypt routine at 0x%08X not as expected (hash %016llX): extension "
                 "data stays unencrypted", sym::WPADDecryptExtension, (unsigned long long)h);

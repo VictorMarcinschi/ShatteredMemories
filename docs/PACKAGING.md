@@ -4,7 +4,7 @@ A release is a zip: `ShatteredMemories.exe`, `recomplauncher.json`, the source, 
 (`prebuilt\shaders`), and `tools\setup.ps1`. It holds nothing from the game. The set-up makes the game on the player's PC:
 
 1. looks for Visual Studio (or its Build Tools) with C++, clang and CMake; without it, downloads the compiler (below);
-2. extracts the disc image with Dolphin's tool (below), checks every file against `tools/recomp/config/SHLPA4/extract_sha1.txt` (hashes only) and
+2. extracts the disc image with Dolphin's tool (below), checks every file against the list of that disc, `tools/recomp/config/<disc>/extract_sha1.txt` (hashes only), and
    keeps it in `gamedata\extracted\DATA`;
 3. builds the recompiler and translates `main.dol` to C++ in `generated\`;
 4. makes `gamedata\icon.ico` from the title logo in the disc's channel banner (`shsm_recomp icon`,
@@ -30,7 +30,8 @@ dolphin-emu.org, named with its SHA-256 at `$DolphinRelease` in `tools\toolchain
 run as a separate program and is neither in the release nor in the repository (it is under the GPL). This project never
 decrypts and contains no keys.
 
-A wrong disc is refused before anything is downloaded. The extracted files are moved, not copied, so the set-up needs
+The European (SHLPA4) and the American disc (R5WEA4) work. One folder holds the game of one of them: with the other one the
+set-up stops and says so. Any other disc is refused before anything is downloaded. The extracted files are moved, not copied, so the set-up needs
 3.5 GB for them once.
 
 ## The compiler
