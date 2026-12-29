@@ -14,6 +14,7 @@
 
 - Faster: a heavy scene at 4K went from 65 to over 200 pictures a second
   ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
+- Textures are no longer white and characters green on a Radeon RX 9070 XT. AMD's driver compiled the older shaders wrongly.
 
 ## 0.1.13
 

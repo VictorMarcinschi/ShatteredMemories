@@ -42,6 +42,9 @@ layout(location = 3) out vec4 out_mat;
 // pixels before shading them. Two things it needs for that: the loop marked [[unroll]], and no array indexed by what
 // a register chooses (switches instead). Arrays stayed in memory, and shading took five times as long. Writing the
 // stages out 16 times shades a fifth faster still, but each pipeline then takes three times as long to compile.
+// The switches are also needed for a right picture: up to 0.1.13 these constants were gathered into local arrays
+// (uint a[32] = uint[32](SP_TEV0, ...); return a[i];), and AMD's LLPC compiler (RX 9070 XT, driver 26.12.1) then drew
+// textures white and characters green. Other compilers, AMD's for integrated graphics among them, drew them right.
 // With SP_ON false (the general pipeline) everything is read per draw.
 layout(constant_id = 0) const bool SP_ON = false;
 layout(constant_id = 1) const uint SP_GEN = 0u;
