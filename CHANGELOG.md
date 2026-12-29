@@ -1,6 +1,6 @@
 # Changes
 
-## Next version
+## 0.1.17
 
 - The American disc (R5WEA4) works too, in English, French and Spanish. One folder holds the game of one disc.
 
