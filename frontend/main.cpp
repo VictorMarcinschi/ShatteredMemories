@@ -439,14 +439,14 @@ struct App {
       const st::Setting& s = t[size_t(i)];
       if (section != s.section) {
         section = s.section;
-        c.text(0, section == "video" ? "DISPLAY" : section == "sound" ? "SOUND" : "CONTROLS", 160, y + 6, 20, with_alpha(kFaint, a), 0, 4);
-        y += 40;
+        c.text(0, section == "game" ? "GAME" : section == "video" ? "DISPLAY" : section == "sound" ? "SOUND" : "CONTROLS", 160, y + 1, 20, with_alpha(kFaint, a), 0, 4);
+        y += 36;
       }
       const bool f = i == sel;
       if (f) {
         light(960, y);
-        c.fade(130, y - 30, 1090, 44, rgba(255, 244, 214, 0.12f * a), 0.0f, 0.3f, true);
-        c.panel(130, y - 30, 4, 44, with_alpha(kLight, a));
+        c.fade(130, y - 29, 1090, 40, rgba(255, 244, 214, 0.12f * a), 0.0f, 0.3f, true);
+        c.panel(130, y - 29, 4, 40, with_alpha(kLight, a));
       }
       c.text(0, s.label, 160, y, 28, with_alpha(f ? kLight : kText, a));
       const std::string v = value(s);
@@ -470,10 +470,10 @@ struct App {
         float hy = 340;
         for (const std::string& l : c.wrap(0, s.help, 25, 400)) c.text(0, l, 1326, hy, 25, with_alpha(kText, a)), hy += 35;
       }
-      hits.push_back({130, y - 30, 600, 44, kIdSetting + i});
-      hits.push_back({730, y - 30, 200, 44, kIdLess + i});
-      hits.push_back({930, y - 30, 290, 44, kIdMore + i});
-      y += 46;
+      hits.push_back({130, y - 29, 600, 40, kIdSetting + i});
+      hits.push_back({730, y - 29, 200, 40, kIdLess + i});
+      hits.push_back({930, y - 29, 290, 40, kIdMore + i});
+      y += 41;
     }
     hints(c, {{"Left / Right", "D-pad", "D-pad", "Change"}, {"R", "Y", "Triangle", "Defaults"}, {"Esc", "B", "Circle", "Back"}});
   }

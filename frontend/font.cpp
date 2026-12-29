@@ -14,7 +14,7 @@ namespace {
 constexpr int kSuper = 4;
 constexpr float kInf = 1e20f;
 const uint32_t kExtras[] = {0x00B7, 0x2014, 0x2013, 0x2022, 0x2026, 0x00D7, 0x00B0, 0x00E9,
-                            0x2039, 0x203A, 0x2190, 0x2191, 0x2192, 0x2193};
+                            0x2039, 0x203A, 0x2190, 0x2191, 0x2192, 0x2193, 0xE7, 0xF1};
 
 // 1-D squared distance transform of f (n samples) into d.
 void dt1(const float* f, int n, float* d, int* v, float* z) {

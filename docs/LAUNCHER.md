@@ -31,7 +31,7 @@ Everything is under `userdata\` beside the program, or `%RECOMPLAUNCHER_DATA%\us
 
 | | |
 |---|---|
-| `settings.ini` | `[video]`, `[sound]`, `[controls]`, `[keys]`, `[pad]`; the table is in `runtime/core/settings.cpp` |
+| `settings.ini` | `[game]`, `[video]`, `[sound]`, `[controls]`, `[keys]`, `[pad]`; the table is in `runtime/core/settings.cpp` |
 | `nand\` | the game's saves |
 | `logs\game.log` | the last five runs |
 | `cache\shaders.bin` | which shader variants this PC has needed, compiled again at the next start |

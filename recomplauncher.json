@@ -142,6 +142,47 @@
   ],
   "settings": [
     {
+      "id": "language",
+      "label": "Language",
+      "help": "The language of the game's texts and menus, from your disc. It changes the next time the game starts.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "English",
+          "set": {
+            "game/language": "en"
+          }
+        },
+        {
+          "label": "Deutsch",
+          "set": {
+            "game/language": "de"
+          }
+        },
+        {
+          "label": "Français",
+          "set": {
+            "game/language": "fr"
+          }
+        },
+        {
+          "label": "Español",
+          "set": {
+            "game/language": "es"
+          }
+        },
+        {
+          "label": "Italiano",
+          "set": {
+            "game/language": "it"
+          }
+        }
+      ],
+      "defaults": {
+        "game/language": "en"
+      }
+    },
+    {
       "id": "resolution",
       "label": "Resolution",
       "help": "What the game is drawn at. The Wii drew 640 x 480; Match Display follows your monitor, up to 4K.",

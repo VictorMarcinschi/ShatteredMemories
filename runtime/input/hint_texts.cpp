@@ -68,6 +68,7 @@ void hint_texts(CPU& c) {
   if (!in_memory(table) || (table & 3) || rd32(c, table) != 2) return;
   const uint32_t n = rd32(c, table + 4);
   if (n < 1000 || n > 20000) return;
+  if (!in_memory(rd32(c, table + 12 + 8 * (n - 1)))) return;  // the game fills in the addresses from first to last
   if (mark > table && mark < table + 8 + 8 * n && rd32(c, mark - 4) == kHolds[0] && rd32(c, mark) >= kRoom && rd32(c, mark) < kRoomEnd) return;
   const uint32_t first = entry(c, table, n, kHolds[0]);
   if (!first || !in_memory(rd32(c, first)) || rd16(c, rd32(c, first)) != 1) return;  // still loading

@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+- The game can be played in German, French, Spanish and Italian: "Language" in the settings. It was always English before.
+- The hints for holding things now always name the stick; now and then one or two did not.
+
 ## 0.1.14
 
 - Faster: a heavy scene at 4K went from 65 to over 200 pictures a second

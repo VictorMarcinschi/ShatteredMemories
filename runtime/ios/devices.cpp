@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -197,8 +198,40 @@ std::vector<uint8_t> bt_dinf() {
   return d;
 }
 
+// The console's language, which the game asks for at its start (it has no choice of its own): 1 English, 2 German,
+// 3 French, 4 Spanish, 5 Italian. 0: SHSM_LANGUAGE is not set (or not one of these).
+uint8_t wanted_language() {
+  const char* e = std::getenv("SHSM_LANGUAGE");
+  return e && *e >= '1' && *e <= '5' && !e[1] ? uint8_t(*e - '0') : 0;
+}
+
+// Puts the language into a SYSCONF that is there already; everything else in it stays.
+void update_language(const fs::path& path, uint8_t lang) {
+  FILE* f = _wfopen(path.c_str(), L"r+b");
+  if (!f) {
+    log_write(LogLevel::Error, "NAND: cannot open %s: the language stays as it is", path.string().c_str());
+    return;
+  }
+  std::vector<uint8_t> d(0x4000);
+  const size_t size = std::fread(d.data(), 1, d.size(), f);
+  static const char kName[] = {(3 << 5) | 6, 'I', 'P', 'L', '.', 'L', 'N', 'G'};  // a byte, a name of 7 letters
+  size_t at = 0;
+  if (size == d.size() && !std::memcmp(d.data(), "SCv0", 4))
+    for (uint32_t i = 0, n = d[4] << 8 | d[5]; i < n && 8 + 2 * i <= size && !at; ++i) {
+      const size_t p = size_t(d[6 + 2 * i]) << 8 | d[7 + 2 * i];
+      if (p + sizeof kName < size && !std::memcmp(&d[p], kName, sizeof kName)) at = p + sizeof kName;
+    }
+  bool ok = at != 0;
+  if (ok && d[at] != lang) {
+    ok = !std::fseek(f, long(at), SEEK_SET) && std::fputc(lang, f) != EOF;
+    if (ok) log_write(LogLevel::Info, "NAND: language %u -> %u", d[at], lang);
+  }
+  if (std::fclose(f)) ok = false;
+  if (!ok) log_write(LogLevel::Error, "NAND: %s: the language could not be set", path.string().c_str());
+}
+
 // SYSCONF as written by the system menu, with the settings the port uses:
-// English, 16:9, EuRGB60, progressive, stereo, sensor bar below the screen.
+// the player's language, 16:9, EuRGB60, progressive, stereo, sensor bar below the screen.
 std::vector<uint8_t> make_sysconf() {
   enum T { BIG = 1, SMALL = 2, BYTE = 3, SHORT = 4, LONG = 5, LONGLONG = 6, BOOL = 7 };
   struct Item {
@@ -217,7 +250,7 @@ std::vector<uint8_t> make_sysconf() {
   nik[0x14] = 0;
   nik[0x15] = uint8_t(std::strlen(name));
   std::vector<Item> items = {
-      {"IPL.LNG", BYTE, {1}},        // 1 = English (WiiBrew conf.c order)
+      {"IPL.LNG", BYTE, {wanted_language() ? wanted_language() : uint8_t(1)}},
       {"IPL.AR", BYTE, {1}},         // 16:9
       {"IPL.E60", BYTE, {1}},        // 60 Hz (EuRGB60)
       {"IPL.PGS", BYTE, {1}},        // progressive scan on
@@ -309,6 +342,8 @@ void ensure_system_files() {
       std::fclose(f);
       log_write(LogLevel::Info, "NAND: wrote %s", sc.string().c_str());
     }
+  } else if (const uint8_t lang = wanted_language()) {
+    update_language(sc, lang);
   }
 }
 

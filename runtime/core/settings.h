@@ -2,7 +2,7 @@
 // (frontend/) and recomplauncher.json, so all of them always offer the same things.
 //
 // <user folder>/settings.ini, one section per kind:
-//   [video] [sound] [controls]   key=value as in kSettings
+//   [game] [video] [sound] [controls]   key=value as in kSettings
 //   [keys] [pad]                 <action>=<input>|<input> as in input/bindings.h
 // Each entry becomes the environment variable the runtime reads. A variable that is already set wins (test
 // runs, RecompLauncher's own switches). Header-only data; settings.cpp has no dependency on the runtime.

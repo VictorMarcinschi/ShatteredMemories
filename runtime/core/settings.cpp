@@ -14,6 +14,8 @@ namespace shsm::settings {
 const std::vector<Setting>& table() {
   static const std::vector<Choice> kOnOff = {{"1", "On", "1"}, {"0", "Off", "0"}};
   static const std::vector<Setting> t = {
+      {"game", "language", "SHSM_LANGUAGE", "Language", "The language of the game's texts and menus, from your disc. It changes the next time the game starts.", "en",
+       {{"en", "English", "1"}, {"de", "Deutsch", "2"}, {"fr", "Français", "3"}, {"es", "Español", "4"}, {"it", "Italiano", "5"}}},
       {"video", "resolution", "SHSM_RES_SCALE", "Resolution",
        "What the game is drawn at. The Wii drew 640 x 480; Match Display follows your monitor, up to 4K.", "auto",
        {{"auto", "Match Display", "auto"}, {"native", "Wii (480 lines)", "1"}, {"720p", "720p", "720p"}, {"1080p", "1080p", "1080p"},
@@ -182,6 +184,7 @@ int selftest(const std::string& dir) {
   Values v, w;
   v["video"]["resolution"] = "4k";
   v["video"]["fps"] = "120";
+  v["game"]["language"] = "es";
   v["controls"]["mouse_sensitivity"] = "1.5";
   v["keys"]["run"] = "Shift|Mouse4";
   std::string err;
@@ -193,7 +196,7 @@ int selftest(const std::string& dir) {
       if (a == k) return b;
     return std::string("-");
   };
-  check(notes.empty() && get("SHSM_RES_SCALE") == "4k" && get("SHSM_FPS") == "120" && get("SHSM_MOUSE_SENS") == "1.50" &&
+  check(notes.empty() && get("SHSM_RES_SCALE") == "4k" && get("SHSM_FPS") == "120" && get("SHSM_LANGUAGE") == "4" && get("SHSM_MOUSE_SENS") == "1.50" &&
             get("SHSM_KEYS") == "run=Shift|Mouse4" && get("SHSM_MUTE") == "-" && get("SHSM_FULLSCREEN") == "1",
         "values become variables, defaults fill the rest");
   v["video"]["fps"] = "9000";
