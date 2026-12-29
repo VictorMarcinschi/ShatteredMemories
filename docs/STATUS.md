@@ -1,6 +1,6 @@
 # Status
 
-27 December 2026, version 0.1.14.
+29 December 2026, version 0.1.15.
 
 ## Checked
 
@@ -20,9 +20,11 @@
 - Set-up from an ISO and an RVZ without Dolphin in reach; its disc tool downloaded from dolphin-emu.org, through RecompLauncher.
 - Set-up with the compiler downloaded from Microsoft, on a PC whose Visual Studio and Vulkan SDK were left unused: the game
   has the same machine code as one built with Visual Studio.
+- German, French, Spanish and Italian: the first screens, and in Spanish the main menu; switching with a profile that is there.
 
 ## Not checked yet
 
+- The other languages after the main menu. The pause menu's page about holding things still describes the Wii Remote in them.
 - The set-up on a PC that never had Visual Studio.
 - The set-up from WBFS, CISO, GCZ and WIA images.
 - Most of the game after the first street, and whole chases from start to end.

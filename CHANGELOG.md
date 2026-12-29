@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.1.15
 
 - The game can be played in German, French, Spanish and Italian: "Language" in the settings. It was always English before.
 - The hints for holding things now always name the stick; now and then one or two did not.
