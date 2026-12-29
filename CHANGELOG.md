@@ -1,6 +1,6 @@
 # Changes
 
-## Not released yet
+## 0.1.16
 
 - Saving no longer gets stuck when another program, such as a virus scanner or a cloud drive, holds the save file for a
   moment. The "Save" box and the clock on the phone then stayed up after a photo.
