@@ -1,5 +1,9 @@
 # Changes
 
+## Not released yet
+
+- Faster on slower graphics cards: the game no longer waits for the card to finish a picture before it starts the next.
+
 ## 0.1.17
 
 - The American disc (R5WEA4) works too, in English, French and Spanish. One folder holds the game of one disc.

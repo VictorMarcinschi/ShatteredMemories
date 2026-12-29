@@ -138,7 +138,7 @@ void apply_pc_defaults(bool headless, const std::string& user) {
   static const char* const kDefaults[][2] = {
       {"SHSM_GPU_THREAD", "1"}, {"SHSM_DST_ALPHA", "1"}, {"SHSM_MASKED_CLEAR", "1"},
       {"SHSM_LINE_WIDTH", "1"}, {"SHSM_EFB_PAL", "1"},   {"SHSM_Z_CLAMP", "1"},
-      {"SHSM_SHADOW_DEPTH", "1"},
+      {"SHSM_SHADOW_DEPTH", "1"}, {"SHSM_FRAME_DEFER", "1"},
   };
   for (const auto& kv : kDefaults) {
     const char* e = std::getenv(kv[0]);

@@ -810,13 +810,17 @@ void submit_early() {
   ++v.early_submits;
 }
 
-// GPU busy time: the sum over n command buffers from `first` (not the gaps between them).
+// GPU busy time over n command buffers from `first`, without the gaps between them. A buffer's first timestamp
+// comes when the card reaches it, which is while it still works on the ones before: that part counts once.
 void add_gpu_time(uint32_t first, uint32_t n) {
   uint64_t ts[2 * Vk::kCmds] = {};
   const uint32_t nq = 2 * n;
   if (vkGetQueryPoolResults(v.dev, v.ts_pool, 2 * first, nq, sizeof(uint64_t) * nq, ts, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
-    for (uint32_t i = 0; i < nq; i += 2)
-      if (ts[i + 1] > ts[i]) v.gpu_ms += double(ts[i + 1] - ts[i]) * v.ts_period_ns / 1e6;
+    for (uint64_t i = 0, end = 0; i < nq; i += 2) {
+      const uint64_t from = std::max(ts[i], end);
+      if (ts[i + 1] > from) v.gpu_ms += double(ts[i + 1] - from) * v.ts_period_ns / 1e6;
+      end = std::max(end, ts[i + 1]);
+    }
 }
 
 void flush() {

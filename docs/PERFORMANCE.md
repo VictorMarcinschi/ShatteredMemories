@@ -86,8 +86,22 @@ Without the GPU thread the same walk fell to 46.
 
 ## The wait at the frame's XFB copy
 
-`SHSM_FRAME_DEFER=1`: the game starts the next picture while the graphics card finishes the last. Off by default. It
-gained nothing in the building yard at 4K when last measured (88.1 against 90.8, before the pixel shader was rewritten).
+`SHSM_FRAME_DEFER=1` (on in play; `0` waits as before): the game starts the next picture while the graphics card finishes
+the last. It matters on slower cards. In a player's log (Radeon RX 580, 1080p, 0.1.14) the heaviest scene ran at 49: of
+20.4 ms a picture about 8 went into recording it and 9 into waiting here for the card.
+
+The building yard, two headless games side by side with one frozen while the other was measured in turn, 5120 x 4224 on an
+RTX 5080 (median):
+
+| | waiting | overlapped |
+|---|---|---|
+| no smoothing | 3.66 ms | 3.20 ms |
+| SMAA, 16x filtering and sharpening on, for a slower card's load | 6.17 ms | 5.67 ms |
+
+Five recorded frames are the same with both. Not measured: an RX 580 itself. At 1080p about 70 % of the graphics card's
+time in this scene is the same at any resolution, spread over some hundred draws; no single pass stands out.
+
+The log's "GPU ms" counted time twice up to 0.1.17 where command buffers overlapped, so older logs can show too much.
 
 ## Frames that never reach the screen
 
