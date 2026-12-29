@@ -1,6 +1,6 @@
 # Changes
 
-## Not released yet
+## 0.1.19
 
 - Smoother: the game's clock now follows the monitor's. On most 60 Hz screens the two drifted apart, and motion became uneven
   for about a second every 10 to 17 seconds.
