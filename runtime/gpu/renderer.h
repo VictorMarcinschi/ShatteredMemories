@@ -62,6 +62,8 @@ bool presenter_attach(void* hwnd);
 void presenter_resized();                                   // window size or mode changed
 // VI scanout, at every retrace: the XFB shown and the size VI shows of it (width, lines per frame).
 void presenter_retrace(uint32_t xfb_top, bool enabled, uint32_t vi_width = 0, uint32_t vi_lines = 0);
+void* presenter_window();   // the window it draws in (null: not yet)
+double presenter_delay();   // seconds from a retrace until its picture is ready, smoothed
 bool presenter_wants_cpu_frame();                           // VI shows an XFB no copy went to
 void presenter_cpu_frame(const uint32_t* rgba, uint32_t w, uint32_t h);
 

@@ -1,5 +1,10 @@
 # Changes
 
+## Not released yet
+
+- Smoother: the game's clock now follows the monitor's. On most 60 Hz screens the two drifted apart, and motion became uneven
+  for about a second every 10 to 17 seconds.
+
 ## 0.1.18
 
 - Faster on slower graphics cards: the game no longer waits for the card to finish a picture before it starts the next.

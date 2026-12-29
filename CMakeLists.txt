@@ -166,6 +166,7 @@ add_library(shsm_runtime STATIC
   runtime/input/main_menu.cpp
   runtime/input/controls_overlay.cpp
   runtime/hw/vi.cpp
+  runtime/hw/display_sync.cpp
   runtime/hw/ai.cpp
   runtime/hw/dsp.cpp
   runtime/audio/ax_hle.cpp

@@ -30,6 +30,7 @@
 
 ## Not checked yet
 
+- The clock that follows the monitor ([PERFORMANCE.md](PERFORMANCE.md)): on a 60 Hz monitor, with G-Sync or FreeSync, in fullscreen.
 - The other languages after the main menu. The pause menu's page about holding things still describes the Wii Remote in them.
 - The set-up on a PC that never had Visual Studio.
 - The set-up from CISO, GCZ and WIA images.

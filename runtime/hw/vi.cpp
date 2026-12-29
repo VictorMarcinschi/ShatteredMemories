@@ -26,6 +26,7 @@
 #include <cstring>
 
 #include "core/log.h"
+#include "hw/display_sync.h"
 #include "hw/mmio.h"
 #include "hw/timebase.h"
 #include "hw/vi.h"
@@ -213,6 +214,13 @@ void vi_tick(CPU&) {
       log_write(LogLevel::Warn, "VI: no display interrupt enabled after 120 retraces (DI0 %08X DI1 %08X DI2 %08X DI3 %08X)",
                 get(0x30, 4), get(0x34, 4), get(0x38, 4), get(0x3C, 4));
     if (g_retrace_hook) g_retrace_hook(g_frames);
+    // In step with the monitor (hw/display_sync.h): the frame clock moves by a fraction of a percent. Only at the
+    // second field, where the frame's start is far enough back to stay in the past.
+    if (hl && now >= g_frame_start + hl_to_tb(hl)) {
+      const double late = double(now - g_frame_start - hl_to_tb(hl)) / double(kTimebaseHz);
+      const double nominal = double(g_t.frame_tb) / 2 / double(kTimebaseHz);
+      g_frame_start += int64_t(2 * display_sync_correction(late, nominal) * double(kTimebaseHz));
+    }
   }
   // Schedule the next event from the steady frame clock.
   bool wrapped;

@@ -74,6 +74,8 @@ struct Presenter {
   int newest = -1, busy = -1;
   uint64_t serial = 0;
   std::atomic<uint32_t> top{0};
+  std::atomic<int64_t> retrace_qpc{0};
+  std::atomic<double> delay{0};  // seconds from a retrace until its picture is ready, smoothed (hw/display_sync.h)
   std::atomic<bool> vi_on{false};
   std::atomic<uint32_t> vi_width{0}, vi_lines{0};  // what VI shows of an XFB (0: not known, show the whole copy)
   std::atomic<bool> want_cpu{false};
@@ -336,6 +338,7 @@ void present_thread() {
   ULONGLONG last_log = GetTickCount64();
   for (;;) {
     const bool woken = WaitForSingleObject(p.ev, 100) == WAIT_OBJECT_0;
+    const int64_t retrace = p.retrace_qpc.load();
     Slot use;
     bool cpu = false, show = false;
     {
@@ -380,6 +383,10 @@ void present_thread() {
       QueryPerformanceCounter(&t1);
       QueryPerformanceFrequency(&f);
       p.present_ms += double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart);
+      if (woken && retrace && !p.at_copy) {
+        const double d = std::clamp(double(t1.QuadPart - retrace) / double(f.QuadPart), 0.0, 0.03);
+        p.delay = p.delay.load() + 0.03 * (d - p.delay.load());
+      }
     } else if (woken) {
       ++p.n_idle;
     }
@@ -513,8 +520,14 @@ void presenter_retrace(uint32_t xfb_top, bool enabled, uint32_t vi_width, uint32
   p.vi_width = vi_width;
   p.vi_lines = vi_lines;
   p.n_retrace.fetch_add(1, std::memory_order_relaxed);
+  LARGE_INTEGER now;
+  QueryPerformanceCounter(&now);
+  p.retrace_qpc = now.QuadPart;
   SetEvent(p.ev);
 }
+
+void* presenter_window() { return p.active ? p.hwnd : nullptr; }
+double presenter_delay() { return p.delay.load(); }
 
 bool presenter_wants_cpu_frame() { return p.active && p.want_cpu.load(); }
 

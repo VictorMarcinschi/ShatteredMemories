@@ -103,6 +103,24 @@ time in this scene is the same at any resolution, spread over some hundred draws
 
 The log's "GPU ms" counted time twice up to 0.1.17 where command buffers overlapped, so older logs can show too much.
 
+## In step with the monitor
+
+`SHSM_DISPLAY_SYNC=1` (on in play; `0` leaves the clock alone): the game's video clock ran by itself at 59.94 Hz (or exactly
+the chosen frame rate), a monitor at its own rate. The pictures drifted through the monitor's refresh and crossed its edge
+every 17 s at 60.00 Hz, every 12.5 s at 60.02. Around that moment small differences in timing made some pictures show twice
+and others not at all. A player reported it as motion that gets less smooth for a second every 10 to 15.
+
+The clock now takes the monitor's rate and keeps pictures ready in the middle between two refreshes (`runtime/hw/display_sync.h`).
+It does so only where the rates are within 0.5 % of a whole ratio, such as 60 on 60, 60 on 120 or 120 on 60. 60 on 75 or
+144 Hz stays uneven all the time; there a frame rate that matches the monitor helps.
+
+`--selftest display` plays it through with simulated monitors: 145 uneven pictures in two minutes at 60.00 Hz before, none
+after. On a real 239.98 Hz monitor, without a window, the clock stayed within 0.06 ms of it at 60, 120 and 240
+(`SHSM_DISPLAY_SYNC=test`). The log has a `display:` line every 5 s. In a window
+(30 s each, from the start of the game) it stayed within 0.07 ms at 60, with all 300 pictures of every 5 s handed to the screen
+after the first; at 240, where the time a picture takes changes more against 4.2 ms, within 1.2 ms. Not tried: a 60 Hz
+monitor, variable refresh rates.
+
 ## Frames that never reach the screen
 
 `SHSM_PRESENT_AT_COPY=1`: shows a picture when it is finished instead of at the next video tick. Off by default.

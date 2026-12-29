@@ -1,5 +1,5 @@
 // Entry point of the recompiled game.
-//   shsm_game [--headless] [--seconds N] [--gamedata DIR] [--user DIR] [--log FILE] [--selftest threads|audio|speaker|notice|controls|prompts|input]
+//   shsm_game [--headless] [--seconds N] [--gamedata DIR] [--user DIR] [--log FILE] [--selftest threads|audio|display|speaker|notice|controls|prompts|input]
 #include <windows.h>
 
 #include <cstdio>
@@ -33,6 +33,7 @@
 #include "gpu/renderer.h"
 #endif
 #include "window.h"
+#include "hw/display_sync.h"
 #include "hw/vi.h"
 #include "ios/di_reader.h"
 #include "ios/ios.h"
@@ -138,7 +139,7 @@ void apply_pc_defaults(bool headless, const std::string& user) {
   static const char* const kDefaults[][2] = {
       {"SHSM_GPU_THREAD", "1"}, {"SHSM_DST_ALPHA", "1"}, {"SHSM_MASKED_CLEAR", "1"},
       {"SHSM_LINE_WIDTH", "1"}, {"SHSM_EFB_PAL", "1"},   {"SHSM_Z_CLAMP", "1"},
-      {"SHSM_SHADOW_DEPTH", "1"}, {"SHSM_FRAME_DEFER", "1"},
+      {"SHSM_SHADOW_DEPTH", "1"}, {"SHSM_FRAME_DEFER", "1"}, {"SHSM_DISPLAY_SYNC", "1"},
   };
   for (const auto& kv : kDefaults) {
     const char* e = std::getenv(kv[0]);
@@ -199,6 +200,7 @@ int main(int argc, char** argv) {
   if (opt.selftest == "threads") return shsm::selftest_threads(boot);
   if (opt.selftest == "audio") return shsm::selftest_audio();  // SHSM_MUTE unset; plays silence
   if (opt.selftest == "speaker") return !shsm::audio::remote_speaker_selftest();
+  if (opt.selftest == "display") return shsm::hw::selftest_display_sync();  // the field clock beside simulated monitors
   if (opt.selftest == "notice") return shsm::selftest_notice(opt.userdata + "/notice_test");  // PNGs of the "Saved" text
   if (opt.selftest == "input") return shsm::input::selftest_pads() + shsm::input::selftest_bindings();  // pad reports, bindings
   if (opt.selftest == "settings") return shsm::settings::selftest(opt.userdata);  // settings.ini
@@ -258,8 +260,10 @@ int main(int argc, char** argv) {
     shsm::gx::set_frame_listener(
         [](const shsm::gx::Frame& f) { shsm::gpu::presenter_cpu_frame(f.rgba.data(), f.width, f.height); },
         [] { return shsm::gpu::presenter_wants_cpu_frame(); });
+    shsm::hw::display_sync_init(&shsm::gpu::presenter_window, &shsm::gpu::presenter_delay);
   }
 #endif
+  if (opt.headless) shsm::hw::display_sync_init(nullptr, nullptr);  // SHSM_DISPLAY_SYNC=test only
   shsm::gx::present_init(!opt.headless && !vk_present);
   if (!opt.headless) shsm::start_window();
   start_watchdog(opt.seconds);
