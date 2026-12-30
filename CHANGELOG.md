@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.1.22
 
 - No more bright line at the right and bottom edge of the picture, which showed in dark places.
 
