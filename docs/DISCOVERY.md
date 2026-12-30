@@ -95,6 +95,18 @@ at 640 x 480 covers every pixel centre, but above it leaves the first finer pixe
 picture. `fill_from_edge` in `runtime/gpu/renderer.cpp` starts such quads at the edge (`SHSM_FILL_EDGE=0` turns it off).
 The black bars of cutscenes are strips from pixel 0.5 on, with the same line; of those only the corners at the edge move.
 
+## Mirrors
+
+A mirror is a cReflector (list at 0x8052B388, next at +0x38; +0xA8 on, +0x54 in view). Before the scene, 0x8007D7CC draws it
+again as seen in the mirror, cut to the mirror's box on the screen, and 0x8007E6F4 copies that box at half size to its place in
+a 320 x 240 RGBA8 texture. The mirror's material adds this texture, times a strength (+0x48), in its last TEV stage. For some
+materials that stage names C0 as its target, not PREV. The hardware shows the last stage's result whichever register it names
+(Dolphin's pixel shader generator says so too); up to 0.1.20 `gx_uber.frag` always showed PREV, and the reflection was lost.
+
+Only some places have one: the male toilet of the garage, the clothing store's flat, Lisa's flat and bathroom, the brothel, the
+art studio, the Balkan night club (switched on by triggers) and its corridor, Cheryl's room, a basement and the cars. Other
+mirrors, such as the female toilet's, are plain pictures of glass in the game's data.
+
 ## Black bars and the pointer's icons
 
 - **Black bars** (0x800A8DE8): one object, on a list of its own while the bars are there. Its place is at +0xC (0 away, 1 there),

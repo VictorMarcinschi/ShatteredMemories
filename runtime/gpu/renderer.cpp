@@ -2321,7 +2321,8 @@ void tev_eval(const gx::GxState& g, const float tx[8][4], float ras, float out[3
     for (int j = 0; j < 3; ++j) r[(cc >> 22) & 3][j] = cres[j];
     r[(ac >> 22) & 3][3] = ares;
   }
-  for (int j = 0; j < 3; ++j) out[j] = std::clamp(r[0][j], 0.0f, 1.0f);
+  const uint32_t last = (g.bp[0xC0 + 2 * (stages - 1)] >> 22) & 3;  // the last stage's register is the pixel (gx_uber.frag)
+  for (int j = 0; j < 3; ++j) out[j] = std::clamp(r[last][j], 0.0f, 1.0f);
 }
 
 // Reflections: what a ray that hits this draw sees (rt::Material): the light texture among the
