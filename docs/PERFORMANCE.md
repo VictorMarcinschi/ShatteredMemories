@@ -121,6 +121,19 @@ after. On a real 239.98 Hz monitor, without a window, the clock stayed within 0.
 after the first; at 240, where the time a picture takes changes more against 4.2 ms, within 1.2 ms. Not tried: a 60 Hz
 monitor, variable refresh rates.
 
+## Pictures in their order
+
+The game has two buffers for finished pictures and shows them in turn. When it has moved on to the next one, the picture after
+that is often waiting already and is written into the buffer just shown 0.06 to 0.08 ms later. Up to 0.1.19 the present thread
+looked up the picture in that buffer when it woke; when it woke later than that, it showed the newer picture, and the older
+one after it. A player's log (0.1.19, RTX 2080 Ti, 60 Hz) had up to 14 such pictures in 5 s, with the clock in step. A rate of
+120 on that screen hides most of them.
+
+The picture is now chosen at the video tick, on the game's thread, and kept (`runtime/gpu/present_slots.h`). In recorded runs
+a wake-up 0.1 ms late gave 123 steps back in 35 s before; chosen at the tick, none. `--selftest presenter` plays it
+through. The log's `presenter:` line now counts pictures "out of order": none
+in a window at 240 and at 60, 30 s each from the start of the game, where 0.1.19 had about 6 at 240. Not tried in play in a window.
+
 ## Frames that never reach the screen
 
 `SHSM_PRESENT_AT_COPY=1`: shows a picture when it is finished instead of at the next video tick. Off by default.

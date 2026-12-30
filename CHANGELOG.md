@@ -1,5 +1,9 @@
 # Changes
 
+## Not released yet
+
+- Smoother: now and then a picture was shown too early and the one before it after it, which looked like a short judder.
+
 ## 0.1.19
 
 - Smoother: the game's clock now follows the monitor's. On most 60 Hz screens the two drifted apart, and motion became uneven

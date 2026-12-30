@@ -1,5 +1,5 @@
 // Entry point of the recompiled game.
-//   shsm_game [--headless] [--seconds N] [--gamedata DIR] [--user DIR] [--log FILE] [--selftest threads|audio|display|speaker|notice|controls|prompts|input]
+//   shsm_game [--headless] [--seconds N] [--gamedata DIR] [--user DIR] [--log FILE] [--selftest threads|audio|display|speaker|notice|controls|presenter|prompts|input]
 #include <windows.h>
 
 #include <cstdio>
@@ -51,6 +51,7 @@ namespace shsm {
 int selftest_threads(CPU& c);
 int selftest_audio();
 int selftest_notice(const std::string& dir);
+int selftest_presenter();
 namespace input {
 int selftest_controls(const std::string& dir);
 }
@@ -206,6 +207,7 @@ int main(int argc, char** argv) {
   if (opt.selftest == "settings") return shsm::settings::selftest(opt.userdata);  // settings.ini
   if (opt.selftest == "controls") return shsm::input::selftest_controls(opt.userdata + "/controls_test");  // F1 overlay PNGs
 #if SHSM_HAVE_VULKAN
+  if (opt.selftest == "presenter") return shsm::selftest_presenter();  // the order pictures are shown in
   if (opt.selftest == "prompts") return shsm::gpu::prompts::selftest((opt.userdata + "/prompts_test").c_str());  // button icons
 #endif
   if (!opt.selftest.empty()) shsm::fatal("unknown self-test '%s'", opt.selftest.c_str());

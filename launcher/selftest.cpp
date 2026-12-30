@@ -5,12 +5,14 @@
 
 #include <chrono>
 #include <cstring>
+#include <random>
 #include <thread>
 #include <vector>
 
 #include "audio/audio_out.h"
 #include "core/log.h"
 #include "cpu/guest.h"
+#include "gpu/present_slots.h"
 #include "hw/timebase.h"
 #include "os/guest_call.h"
 #include "os/interrupts.h"
@@ -183,6 +185,58 @@ int selftest_audio() {
   const bool ok = streams_ok == 3;
   log_write(ok ? LogLevel::Info : LogLevel::Error, "selftest audio: %s (%d of 3 streams played)", ok ? "PASS" : "FAILED",
             streams_ok);
+  return ok ? 0 : 1;
+}
+
+// The order pictures are shown in (gpu/present_slots.h): ticks as recorded in play, where the next picture is in the
+// XFB just shown 0.06 to 0.08 ms after the tick, and a present thread that wakes late now and then.
+int selftest_presenter() {
+  std::mt19937 rng(5);
+  auto within = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); };
+  gpu::PresentSlots s;
+  uint64_t shown = 0, looked_up = 0;
+  unsigned back = 0, back_by_lookup = 0, wrong = 0, none_free = 0, overwritten = 0, late = 0;
+  constexpr int kTicks = 20000;
+  for (int tick = 0; tick < kTicks; ++tick) {
+    const uint32_t top = tick & 1 ? 0xA586C0 : 0x9C26C0;  // two XFBs in turn
+    s.retrace(0x80000000u | top);
+    const double wake = within(0, 1) < 0.05 ? within(0.1, 2.0) : within(0.01, 0.05);  // ms after the tick
+    const double done = wake + within(1.0, 14.0);
+    const double next = within(0, 1) < 0.7 ? within(0.06, 0.08) : within(1.0, 14.0);
+    late += wake > next;
+    uint64_t reading = 0;
+    auto take = [&] {
+      if (s.chosen >= 0) {
+        s.busy = s.chosen;
+        reading = s.e[s.busy].serial;
+        back += reading < shown;
+        // the picture finished in the tick before last: the game's own order
+        wrong += tick > 4 && reading + 2 != uint64_t(tick) + 1;
+        shown = reading;
+      }
+      uint64_t best = 0;  // as it was up to 0.1.19: looked up on waking
+      for (const auto& e : s.e)
+        if (e.addr == top && e.serial > best) best = e.serial;
+      back_by_lookup += best < looked_up;
+      looked_up = best;
+    };
+    auto draw = [&] {
+      const int i = s.acquire();
+      if (i < 0) return void(++none_free);
+      s.publish(i, 0x80000000u | top);
+    };
+    auto release = [&] {
+      if (s.busy >= 0) overwritten += s.e[s.busy].serial != reading;
+      s.busy = -1;
+    };
+    if (next < wake) draw(), take(), release();
+    else if (next < done) take(), draw(), release();
+    else take(), release(), draw();
+  }
+  const bool ok = !back && !wrong && !none_free && !overwritten && back_by_lookup && late;
+  log_write(ok ? LogLevel::Info : LogLevel::Error,
+            "selftest presenter: %s (%d ticks, %u late wake-ups; out of order %u, looked up on waking %u; wrong picture %u, no free slot %u, overwritten %u)",
+            ok ? "PASS" : "FAILED", kTicks, late, back, back_by_lookup, wrong, none_free, overwritten);
   return ok ? 0 : 1;
 }
 

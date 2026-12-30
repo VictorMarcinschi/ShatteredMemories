@@ -1,8 +1,8 @@
 // Swapchain presenter (docs/GX.md "Internal resolution and presenting"): the game window
 // shows the picture from the GPU instead of the guest-memory XFB through GDI. At each EFB -> XFB
-// copy the renderer copies the picture, at the internal resolution, into one of three slots
-// (presenter_slot_acquire / publish). At each VI retrace the present thread shows the newest slot
-// whose XFB address is the one VI scans out, so frames reach the screen when the game flips them,
+// copy the renderer copies the picture, at the internal resolution, into one of four slots
+// (presenter_slot_acquire / publish). At each VI retrace the newest slot whose XFB address is the one
+// VI scans out is chosen (gpu/present_slots.h) and the present thread shows it, so frames reach the screen when the game flips them,
 // as on the console. When VI shows an XFB no copy went to (the CPU drew it), the guest-memory frame
 // (present.cpp's conversion) is shown instead. The picture is scaled into the window with the
 // 16:9 letterbox of the GDI path (launcher/window.cpp kAspect) by a linear blit, or with
@@ -27,6 +27,7 @@
 
 #include "core/log.h"
 #include "gpu/post.h"
+#include "gpu/present_slots.h"
 #include "gpu/renderer.h"
 #include "gpu/notice_vk.h"
 #include "gpu/vk_shared.h"
@@ -40,7 +41,7 @@ std::mutex& queue_mutex() {
 }
 
 namespace {
-constexpr int kSlots = 3;
+constexpr int kSlots = PresentSlots::kCount;
 constexpr uint32_t kCpuMax = 1024;
 constexpr double kAspect = 16.0 / 9.0;
 
@@ -48,8 +49,7 @@ struct Slot {
   VkImage img = VK_NULL_HANDLE;
   VkDeviceMemory mem = VK_NULL_HANDLE;
   VkImageView view = VK_NULL_HANDLE;  // with the presenter filter (storage usage)
-  uint32_t w = 0, h = 0, addr = 0;
-  uint64_t serial = 0;
+  uint32_t w = 0, h = 0;
 };
 
 struct Presenter {
@@ -69,10 +69,9 @@ struct Presenter {
   HANDLE ev = nullptr;
   std::atomic<bool> resized{true};
 
-  std::mutex m;  // slots, newest, busy, cpu frame
+  std::mutex m;  // slots, order, cpu frame
   Slot slots[kSlots];
-  int newest = -1, busy = -1;
-  uint64_t serial = 0;
+  PresentSlots order;
   std::atomic<uint32_t> top{0};
   std::atomic<int64_t> retrace_qpc{0};
   std::atomic<double> delay{0};  // seconds from a retrace until its picture is ready, smoothed (hw/display_sync.h)
@@ -92,6 +91,7 @@ struct Presenter {
   // Since the last 5-second line: where frames are lost between the renderer and the screen.
   std::atomic<uint64_t> n_retrace{0}, n_published{0};
   bool at_copy = false;  // SHSM_PRESENT_AT_COPY=1: present each copy when it is published (see present_thread)
+  uint64_t n_back = 0;  // an older copy after a newer one
   uint64_t n_skipped = 0, n_idle = 0;  // copies never shown; retraces that found no new copy
   double present_ms = 0;
   bool mismatch_logged = false;
@@ -344,23 +344,22 @@ void present_thread() {
     {
       std::lock_guard<std::mutex> lk(p.m);
       uint32_t top = p.top.load() & 0x1FFFFFFFu;
-      int best = -1;
-      for (int i = 0; i < kSlots; ++i)
-        if (p.slots[i].serial && (p.slots[i].addr & 0x1FFFFFFFu) == top &&
-            (best < 0 || p.slots[i].serial > p.slots[best].serial))
-          best = i;
+      const auto& e = p.order.e;
+      int best = p.order.chosen;
       bool redraw = p.resized.load();
       p.want_cpu = best < 0;
       // SHSM_PRESENT_AT_COPY=1: while VI shows a picture the GPU made, the newest copy goes to the
       // screen as soon as it is published, not at the next retrace (the game flips to it there).
       // Never an older frame after a newer one.
-      if (p.at_copy && best >= 0 && p.newest >= 0 && p.slots[p.newest].serial >= p.shown_serial) best = p.newest;
-      const bool newer = best >= 0 && (p.at_copy ? p.slots[best].serial > p.shown_serial : p.slots[best].serial != p.shown_serial);
+      if (p.at_copy && best >= 0 && p.order.newest >= 0 && e[p.order.newest].serial >= p.shown_serial) best = p.order.newest;
+      const bool newer = best >= 0 && (p.at_copy ? e[best].serial > p.shown_serial : e[best].serial != p.shown_serial);
       if (best >= 0 && (newer || redraw)) {
         use = p.slots[best];
-        p.busy = best;
-        if (p.shown_serial && use.serial > p.shown_serial + 1) p.n_skipped += use.serial - p.shown_serial - 1;
-        p.shown_serial = use.serial;
+        p.order.busy = best;
+        const uint64_t serial = e[best].serial;
+        if (p.shown_serial && serial > p.shown_serial + 1) p.n_skipped += serial - p.shown_serial - 1;
+        if (serial < p.shown_serial) ++p.n_back;
+        p.shown_serial = serial;
         show = true;
         ++p.n_gpu;
       } else if (best < 0 && p.vi_on.load() && p.cpu_serial && (p.cpu_serial != p.shown_cpu || redraw)) {
@@ -369,10 +368,10 @@ void present_thread() {
         std::memcpy(p.staging_map, p.cpu_px.data(), size_t(use.w) * use.h * 4);
         cpu = show = true;
         ++p.n_cpu;
-        if (!p.mismatch_logged && p.newest >= 0) {
+        if (!p.mismatch_logged && p.order.newest >= 0) {
           p.mismatch_logged = true;
           log_write(LogLevel::Info, "presenter: VI shows XFB 0x%08X, newest copy went to 0x%08X: showing guest memory", top,
-                    p.slots[p.newest].addr);
+                    e[p.order.newest].addr);
         }
       }
     }
@@ -392,19 +391,19 @@ void present_thread() {
     }
     {
       std::lock_guard<std::mutex> lk(p.m);
-      p.busy = -1;
+      p.order.busy = -1;
     }
     if (GetTickCount64() - last_log >= 5000) {
       last_log = GetTickCount64();
       const uint64_t shown = p.n_gpu + p.n_cpu;
       log_write(LogLevel::Info,
                 "presenter: %llu frames from the GPU, %llu from guest memory in 5 s | %llu retraces, %llu copies published, %llu of "
-                "them never shown, %llu wake-ups without a new copy, %.1f ms per present",
+                "them never shown, %llu out of order, %llu wake-ups without a new copy, %.1f ms per present",
                 (unsigned long long)p.n_gpu, (unsigned long long)p.n_cpu, (unsigned long long)p.n_retrace.exchange(0),
-                (unsigned long long)p.n_published.exchange(0), (unsigned long long)p.n_skipped, (unsigned long long)p.n_idle,
+                (unsigned long long)p.n_published.exchange(0), (unsigned long long)p.n_skipped, (unsigned long long)p.n_back, (unsigned long long)p.n_idle,
                 shown ? p.present_ms / double(shown) : 0.0);
       p.n_gpu = p.n_cpu = 0;
-      p.n_skipped = p.n_idle = 0;
+      p.n_skipped = p.n_idle = p.n_back = 0;
       p.present_ms = 0;
     }
   }
@@ -516,6 +515,10 @@ void presenter_resized() {
 void presenter_retrace(uint32_t xfb_top, bool enabled, uint32_t vi_width, uint32_t vi_lines) {
   if (!p.active) return;
   p.top = xfb_top;
+  {
+    std::lock_guard<std::mutex> lk(p.m);
+    p.order.retrace(xfb_top);
+  }
   p.vi_on = enabled;
   p.vi_width = vi_width;
   p.vi_lines = vi_lines;
@@ -546,16 +549,8 @@ VkImage presenter_slot_acquire(int* slot) {
   *slot = -1;
   if (!p.active) return VK_NULL_HANDLE;
   std::lock_guard<std::mutex> lk(p.m);
-  // the slot after the newest that the present thread is not reading
-  for (int k = 1; k <= kSlots; ++k) {
-    int i = (p.newest + k + kSlots) % kSlots;
-    if (i != p.busy && i != p.newest) {
-      *slot = i;
-      p.slots[i].serial = 0;  // being written
-      return p.slots[i].img;
-    }
-  }
-  return VK_NULL_HANDLE;
+  *slot = p.order.acquire();
+  return *slot < 0 ? VK_NULL_HANDLE : p.slots[*slot].img;
 }
 
 void presenter_slot_publish(int slot, uint32_t w, uint32_t h, uint32_t addr) {
@@ -563,9 +558,7 @@ void presenter_slot_publish(int slot, uint32_t w, uint32_t h, uint32_t addr) {
   std::lock_guard<std::mutex> lk(p.m);
   p.slots[slot].w = w;
   p.slots[slot].h = h;
-  p.slots[slot].addr = addr;
-  p.slots[slot].serial = ++p.serial;
-  p.newest = slot;
+  p.order.publish(slot, addr);
   p.n_published.fetch_add(1, std::memory_order_relaxed);
   if (p.at_copy) SetEvent(p.ev);  // shown now, not at the next retrace
 }

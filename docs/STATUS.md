@@ -30,7 +30,8 @@
 
 ## Not checked yet
 
-- The clock that follows the monitor ([PERFORMANCE.md](PERFORMANCE.md)): on a 60 Hz monitor, with G-Sync or FreeSync, in fullscreen.
+- Pictures chosen at the video tick ([PERFORMANCE.md](PERFORMANCE.md)): in play in a window, and on the 60 Hz TV of the player who saw the judder.
+- The clock that follows the monitor ([PERFORMANCE.md](PERFORMANCE.md)): with G-Sync or FreeSync. On a player's 60 Hz TV, in fullscreen, it keeps in step (their log).
 - The other languages after the main menu. The pause menu's page about holding things still describes the Wii Remote in them.
 - The set-up on a PC that never had Visual Studio.
 - The set-up from CISO, GCZ and WIA images.
