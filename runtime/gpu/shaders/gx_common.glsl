@@ -9,7 +9,10 @@
 layout(set = 0, binding = 0, std430) readonly buffer XfBlocks { uint xfw[]; };
 // BP snapshot of the draw: 0x100 BP words, then 8 konst words. A uniform buffer, bound at the snapshot's place: the
 // pixel shader reads it for every pixel, and from these the graphics card reads at almost no cost.
-layout(set = 1, binding = 0, std140) uniform BpBlock { uvec4 bpw[66]; };
+// Then what every pixel would otherwise work out from them again, as floats (renderer.cpp reg_floats): the TEV registers
+// PREV, C0-C2 as they are (0-3), their low 8 bits (4-7) and those as a factor 0-256 (8-11); the konst colours (12-15)
+// and as factors (16-19); 20 the fog's colour; 21 fog A x 2^24, C, B magnitude, 2^-B shift.
+layout(set = 1, binding = 0, std140) uniform BpBlock { uvec4 bpw[66]; vec4 regf[22]; };
 layout(set = 0, binding = 2) uniform sampler2D textures[];
 
 layout(push_constant, scalar) uniform Push {
@@ -21,6 +24,8 @@ layout(push_constant, scalar) uniform Push {
                      // resolution, button pictures, HD textures)
   uint rt_light;     // ray-traced shadows: 1 + index of the draw's local light in the frame's list, 0 none
   uint rt_mat;       // ray-traced reflections: the draw's material (gpu/materials.h pack: reflectance | roughness << 8 | (class | 8 from the table) << 16 | position matrix slot << 24)
+  uint col[2];       // the colour channels of a draw that has one colour (VP_ON bits 18, 19), red in the low byte
+  vec2 su_scale;     // the coordinate's size / the texture's, for the stage SP_SU bits 24-28 name
 } pc;
 
 uint TEXI(uint m) { return pc.tex[m] & 0xFFFFu; }

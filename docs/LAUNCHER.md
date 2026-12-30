@@ -35,3 +35,4 @@ Everything is under `userdata\` beside the program, or `%RECOMPLAUNCHER_DATA%\us
 | `nand\` | the game's saves |
 | `logs\game.log` | the last five runs |
 | `cache\shaders.bin` | which shader variants this PC has needed, compiled again at the next start |
+| `cache\auto_scale.txt` | the resolution "Match Display" uses if the graphics card was too slow for the monitor's |

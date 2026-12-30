@@ -10,6 +10,9 @@ layout(push_constant) uniform P {
   ivec4 src;  // x, y, w, h of the EFB region (scaled pixels)
   ivec4 dst;  // texture w, h (scaled), copy format, flags (1 half, 2 intensity, 4 shadow depth, 8 opaque) | texture format << 8
 } p;
+// One pipeline per kind of copy (renderer.cpp copy_pipeline): what p.dst.zw would say of every pixel, known when it is made.
+layout(constant_id = 0) const int FORMAT = 0;
+layout(constant_id = 1) const int FLAGS = 0;
 
 ivec4 ld(int x, int y) {
   x = min(x, p.src.z - 1);
@@ -25,7 +28,7 @@ uint x6(uint v) { return (v << 2) | (v >> 4); }
 void main() {
   ivec2 t = ivec2(gl_GlobalInvocationID.xy);
   if (t.x >= p.dst.x || t.y >= p.dst.y) return;
-  int flags = p.dst.w & 255, tfmt = p.dst.w >> 8;
+  int flags = FLAGS & 255, tfmt = FLAGS >> 8;
   ivec4 c;
   if ((flags & 1) != 0)
     c = (ld(2 * t.x, 2 * t.y) + ld(2 * t.x + 1, 2 * t.y) + ld(2 * t.x, 2 * t.y + 1) + ld(2 * t.x + 1, 2 * t.y + 1) + 2) / 4;
@@ -37,7 +40,7 @@ void main() {
     r = g = b = yy;
   }
   uint e = 0u;  // efb_encode.comp
-  switch (p.dst.z) {
+  switch (FORMAT) {
     case 0x0: e = uint(r >> 4); break;
     case 0x1: case 0x8: e = uint(r); break;
     case 0x7: e = uint(a); break;

@@ -43,4 +43,6 @@
 - The phone's sounds through the PC's speakers.
 - HD textures beyond those places, and over a long session.
 - The gain of overlapped pictures (0.1.18) on a slower graphics card, such as the Radeon RX 580 it is meant for.
+- The faster shaders on a separate slow card, such as the Radeon RX 550 (measured on a processor's built-in Radeon only).
+- "Match Display" going lower on a card that is really too slow, such as the Radeon RX 550 it is meant for.
 - Ray tracing.

@@ -191,7 +191,7 @@
     {
       "id": "resolution",
       "label": "Resolution",
-      "help": "What the game is drawn at. The Wii drew 640 x 480; Match Display follows your monitor, up to 4K.",
+      "help": "What the game is drawn at. The Wii drew 640 x 480; Match Display follows your monitor, up to 4K, and starts lower the next time if your graphics card was too slow.",
       "group": "Display",
       "choices": [
         {

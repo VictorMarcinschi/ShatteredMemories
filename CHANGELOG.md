@@ -2,6 +2,10 @@
 
 ## Not released yet
 
+- Resolution "Match Display" goes lower at the next start if the graphics card was too slow for the monitor's resolution, down
+  to 720p, and back up when there is room. A resolution you choose yourself is never changed.
+- Faster on slower graphics cards: drawing takes over 40 % less of the card's time at 1080p, with the same picture
+  (measured on a small AMD Radeon). Shaders are compiled again once.
 - Smoother: now and then a picture was shown too early and the one before it after it, which looked like a short judder.
 
 ## 0.1.19

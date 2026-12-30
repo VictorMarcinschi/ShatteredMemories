@@ -17,7 +17,7 @@ const std::vector<Setting>& table() {
       {"game", "language", "SHSM_LANGUAGE", "Language", "The language of the game's texts and menus, from your disc. The American disc has English, French and Spanish only. It changes the next time the game starts.", "en",
        {{"en", "English", "1"}, {"de", "Deutsch", "2"}, {"fr", "Français", "3"}, {"es", "Español", "4"}, {"it", "Italiano", "5"}}},
       {"video", "resolution", "SHSM_RES_SCALE", "Resolution",
-       "What the game is drawn at. The Wii drew 640 x 480; Match Display follows your monitor, up to 4K.", "auto",
+       "What the game is drawn at. The Wii drew 640 x 480; Match Display follows your monitor, up to 4K, and starts lower the next time if your graphics card was too slow.", "auto",
        {{"auto", "Match Display", "auto"}, {"native", "Wii (480 lines)", "1"}, {"720p", "720p", "720p"}, {"1080p", "1080p", "1080p"},
         {"1440p", "1440p", "1440p"}, {"4k", "4K", "4k"}}},
       {"video", "fps", "SHSM_FPS", "Frame Rate",

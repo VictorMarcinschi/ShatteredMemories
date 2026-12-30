@@ -1,5 +1,5 @@
 #version 460
-// GX pixel uber-shader: up to 16 TEV stages in integer arithmetic, konst colours, swap tables,
+// GX pixel uber-shader: up to 16 TEV stages in whole numbers, konst colours, swap tables,
 // alpha test, EFB format quantisation (YAGCD "TEV"; BP 0x28-0x2F order, 0xC0-0xDF combiners,
 // 0xE0-0xE7 registers / konst, 0xF3 alpha test, 0xF6-0xFD konst / swap selection).
 // Indirect texturing (YAGCD "TEV" / "Indirect texture"; component order and fixed-point units as
@@ -121,6 +121,23 @@ layout(constant_id = 71) const uint SP_ZT = 0u;
 layout(constant_id = 72) const uint SP_FMT = 0u;
 layout(constant_id = 73) const uint SP_TEX = 0u;
 layout(constant_id = 74) const uint SP_SU = 0u;  // bit per stage, from bit 16 per indirect lookup: the coordinate's size is the texture's
+// gx_uber.vert's constants: how the coordinates are made
+layout(constant_id = 75) const uint VP_ON = 0u;
+layout(constant_id = 80) const uint VP_GEN0 = 0u;
+layout(constant_id = 81) const uint VP_GEN1 = 0u;
+layout(constant_id = 82) const uint VP_GEN2 = 0u;
+layout(constant_id = 83) const uint VP_GEN3 = 0u;
+layout(constant_id = 84) const uint VP_GEN4 = 0u;
+layout(constant_id = 85) const uint VP_GEN5 = 0u;
+layout(constant_id = 86) const uint VP_GEN6 = 0u;
+layout(constant_id = 87) const uint VP_GEN7 = 0u;
+// The coordinate's third component is always 1: nothing to divide by.
+bool affine(uint i) {
+  if (!SP_ON || (VP_ON & 1u) == 0u) return false;
+  uint g = i == 0u ? VP_GEN0 : i == 1u ? VP_GEN1 : i == 2u ? VP_GEN2 : i == 3u ? VP_GEN3
+         : i == 4u ? VP_GEN4 : i == 5u ? VP_GEN5 : i == 6u ? VP_GEN6 : VP_GEN7;
+  return (g & 0x20000u) != 0u;  // renderer.cpp spec_vertex_words
+}
 uint R_GEN() { return SP_ON ? SP_GEN : BP(0x00u); }
 uint R_IND(uint i) {
   if (!SP_ON) return BP(0x25u + i);
@@ -210,11 +227,17 @@ uint R_ICMD(uint i) {
     default: return SP_ICMD15;
   }
 }
-uint R_FOG() { return SP_ON ? (SP_FOG | (BP(0xF1u) & 0xFFFFFu)) : BP(0xF1u); }
-uint R_AT() { return SP_ON ? (SP_AT | (BP(0xF3u) & 0xFFFFu)) : BP(0xF3u); }
+// Only the parts that choose what is done: the values next to them in the register (fog C, the alpha test's
+// references) are read on their own. Put together again, AMD's compiler no longer saw the constants: every shader kept
+// all fog functions and a possible discard, which can keep a card from rejecting hidden pixels before shading them.
+uint R_FOG() { return SP_ON ? SP_FOG : BP(0xF1u); }
+uint R_AT() { return SP_ON ? SP_AT : BP(0xF3u); }
+bool R_SOFT() { return SP_ON ? (SP_FMT & 0x10000u) != 0u : (pc.flags & kSoftFx) != 0u; }
+bool NO_ALPHA() { return SP_ON && (SP_FMT & 0x40000u) != 0u; }  // nothing reads the alpha this draw makes
+bool R_DST_ALPHA() { return SP_ON ? (SP_FMT & 0x20000u) != 0u : (pc.flags & kDstAlpha) != 0u; }
 uint R_ZT() { return SP_ON ? SP_ZT : BP(0xF5u); }
 uint R_FMT() { return SP_ON ? SP_FMT & 7u : BP(0x43u) & 7u; }
-uint R_SHADOW() { return SP_ON ? SP_FMT >> 8 : (pc.flags >> kShadowShift) & 0xFFu; }
+uint R_SHADOW() { return SP_ON ? (SP_FMT >> 8) & 0xFFu : (pc.flags >> kShadowShift) & 0xFFu; }
 bool TEX_OK(uint m) { return SP_ON ? ((SP_TEX >> m) & 1u) != 0u : TEXI(m) != 0xFFFFu; }
 
 // SHSM_SOFT_FX (kSoftFx): an effect's texture lookup. Where the texture is squeezed on screen much harder one
@@ -262,49 +285,51 @@ float shadow_lookup(uint ti, vec2 st, float ref) {
   return mix(mix(m.w, m.z, f.x), mix(m.x, m.y, f.x), f.y);
 }
 
-ivec4 reg_pair(uint lo, uint hi) {  // lo: R (0-10) A (12-22), hi: B (0-10) G (12-22), signed 11 bit
-  ivec4 v = ivec4(int(lo & 0x7FFu), int((hi >> 12) & 0x7FFu), int(hi & 0x7FFu), int((lo >> 12) & 0x7FFu));
-  return (v << 21) >> 21;
-}
+// The stages compute in floats. Everything they hold is a whole number well below 2^24, which a float holds exactly, so
+// the results are those of the integer hardware; and graphics cards multiply floats at full speed, 32-bit integers at
+// a quarter of it (AMD).
+float comp(vec4 c, uint i) { return i == 0u ? c.r : i == 1u ? c.g : i == 2u ? c.b : c.a; }
 
-int comp(ivec4 c, uint i) { return i == 0u ? c.r : i == 1u ? c.g : i == 2u ? c.b : c.a; }
-
-ivec4 swap(ivec4 c, uint table) {  // swap table n: BP 0xF6 + 2n bits 0-3 (r, g), 0xF7 + 2n (b, a)
+vec4 swap(vec4 c, uint table) {  // swap table n: BP 0xF6 + 2n bits 0-3 (r, g), 0xF7 + 2n (b, a)
   uint a = R_KS(2u * table), b = R_KS(2u * table + 1u);
-  return ivec4(comp(c, a & 3u), comp(c, (a >> 2) & 3u), comp(c, b & 3u), comp(c, (b >> 2) & 3u));
+  return vec4(comp(c, a & 3u), comp(c, (a >> 2) & 3u), comp(c, b & 3u), comp(c, (b >> 2) & 3u));
 }
 
-int konst_frac(uint sel) {  // 0-7: 1, 7/8, 3/4, 5/8, 1/2, 3/8, 1/4, 1/8
-  return sel == 0u ? 255 : sel <= 3u ? 255 - 32 * int(sel) : 256 - 32 * int(sel);
+float konst_frac(uint sel) {  // 0-7: 1, 7/8, 3/4, 5/8, 1/2, 3/8, 1/4, 1/8
+  return float(sel == 0u ? 255 : sel <= 3u ? 255 - 32 * int(sel) : 256 - 32 * int(sel));
 }
 
-ivec4 konst(uint i) { return reg_pair(KONST(2u * i), KONST(2u * i + 1u)) & 255; }
-ivec3 konst_c(uint sel) {
-  if (sel < 8u) return ivec3(konst_frac(sel));
+vec4 konst(uint i) { return regf[12u + i]; }
+vec3 konst_c(uint sel) {
+  if (sel < 8u) return vec3(konst_frac(sel));
   if (sel >= 0x0Cu && sel <= 0x0Fu) return konst(sel - 0x0Cu).rgb;
-  if (sel >= 0x10u) return ivec3(comp(konst((sel - 0x10u) & 3u), (sel - 0x10u) >> 2));
-  return ivec3(0);
+  if (sel >= 0x10u) return vec3(comp(konst((sel - 0x10u) & 3u), (sel - 0x10u) >> 2));
+  return vec3(0.0);
 }
-int konst_a(uint sel) {
+float konst_a(uint sel) {
   if (sel < 8u) return konst_frac(sel);
   if (sel >= 0x10u) return comp(konst((sel - 0x10u) & 3u), (sel - 0x10u) >> 2);
-  return 0;
+  return 0.0;
 }
 
-int tev_op(int a, int b, int c, int d, uint bias, bool sub, uint scale) {
-  a &= 255; b &= 255; c &= 255;
-  c += c >> 7;  // 0-255 -> 0-256
-  int lerp = a * (256 - c) + b * c;
-  int v = (d << 8) + (sub ? -lerp : lerp);
-  if (bias == 1u) v += 128 << 8;
-  else if (bias == 2u) v -= 128 << 8;
-  if (scale == 1u) v <<= 1;
-  else if (scale == 2u) v <<= 2;
-  else if (scale == 3u) v >>= 1;
-  return (v + 128) >> 8;
+vec3 factor(vec3 c) { return floor(c * (129.0 / 128.0)); }  // 0-255 -> 0-256: c + (c >> 7)
+// d + bias +- the mean of a and b by c, times 1, 2, 4 or 1/2, rounded as the hardware does. a and b are 0-255.
+// c is a factor, 0-256 (factor()). az .. co: input a, b or c is known to be zero, or c one: constants, which leave most of
+// the sum out.
+vec3 tev_op(vec3 a, vec3 b, vec3 c, vec3 d, uint bias, bool sub, uint scale, bool az, bool bz, bool cz, bool co) {
+  float k = scale == 0u ? 1.0 : scale == 1u ? 2.0 : scale == 2u ? 4.0 : 0.5;
+  if (bias == 1u) d += 128.0;
+  else if (bias == 2u) d -= 128.0;
+  if (cz || co) {  // a or b alone
+    if (cz ? !az : !bz) d = sub ? d - (cz ? a : b) : d + (cz ? a : b);
+    return scale == 3u ? floor(d * 0.5 + 0.5) : d * k;
+  }
+  if (az && bz) return scale == 3u ? floor(d * 0.5 + 0.5) : d * k;
+  vec3 l = az ? b * c : bz ? a * (256.0 - c) : (b - a) * c + a * 256.0;
+  return floor((d * 256.0 + (sub ? -l : l)) * (k / 256.0) + 0.5);
 }
 
-bool alpha_cmp(uint f, int a, int ref) {
+bool alpha_cmp(uint f, float a, float ref) {
   switch (f) {
     case 0u: return false;
     case 1u: return a < ref;
@@ -318,13 +343,26 @@ bool alpha_cmp(uint f, int a, int ref) {
 }
 
 // What the stages work on.
-ivec4 r0, r1, r2, r3;  // PREV, C0, C1, C2
-ivec4 ras0, ras1;      // the two colour channels
+vec4 r0, r1, r2, r3;  // PREV, C0, C1, C2
+vec4 ras0, ras1;      // the two colour channels
+// Which of them may be outside 0-255 (bits 0-3 colour, 4-7 alpha): inputs a, b and c take the low 8 bits. Known when
+// the pipeline is made, as a stage's clamp bit is.
+uint wide = 0xFFu;
+vec3 low8(vec3 x, bool w) { return w ? x - 256.0 * floor(x * (1.0 / 256.0)) : x; }
+bool wide_c(uint i) { return i < 8u && ((wide >> ((i >> 1) + ((i & 1u) << 2))) & 1u) != 0u; }
+bool wide_a(uint i) { return i < 4u && ((wide >> (4u + i)) & 1u) != 0u; }
+// Which of them no stage has written yet (the same bits): their forms are ready in regf.
+uint fresh = 0xFFu;
+bool fresh_c(uint i) { return SP_ON && i < 8u && ((fresh >> ((i >> 1) + ((i & 1u) << 2))) & 1u) != 0u; }
+bool fresh_a(uint i) { return SP_ON && i < 4u && ((fresh >> (4u + i)) & 1u) != 0u; }
+// A colour channel that is the same all over the draw.
+bool one_colour(uint chan) { return SP_ON && chan < 2u && (VP_ON & (0x40000u << chan)) != 0u; }
+uvec4 draw_colour(uint chan) { return (uvec4(pc.col[chan]) >> uvec4(0u, 8u, 16u, 24u)) & 255u; }
 ivec4 indtex0 = ivec4(0), indtex1 = ivec4(0), indtex2 = ivec4(0), indtex3 = ivec4(0);  // indirect lookups
 ivec2 prev_tc = ivec2(0);  // the previous stage's texture coordinate (1/128 texel), for add previous
 uint shadow;
 float shadow_ref = 0.0, shadow_amount = 0.0;  // this pixel's own shadow depth, and how much of it is shadowed
-ivec4 last_tex = ivec4(0);  // the last stage's texel: Z textures use it
+vec4 last_tex = vec4(0.0);  // the last stage's texel: Z textures use it
 
 vec3 coord_in(uint i) {
   switch (i) {
@@ -338,27 +376,27 @@ vec3 coord_in(uint i) {
     default: return in_tc[7];
   }
 }
-ivec3 colour_in(uint i, ivec4 tex, ivec4 ras, ivec3 kc) {  // CPREV APREV C0 A0 C1 A1 C2 A2 TEXC TEXA RASC RASA ONE HALF KONST ZERO
+vec3 colour_in(uint i, vec4 tex, vec4 ras, vec3 kc) {  // CPREV APREV C0 A0 C1 A1 C2 A2 TEXC TEXA RASC RASA ONE HALF KONST ZERO
   switch (i) {
     case 0u: return r0.rgb;
-    case 1u: return ivec3(r0.a);
+    case 1u: return vec3(r0.a);
     case 2u: return r1.rgb;
-    case 3u: return ivec3(r1.a);
+    case 3u: return vec3(r1.a);
     case 4u: return r2.rgb;
-    case 5u: return ivec3(r2.a);
+    case 5u: return vec3(r2.a);
     case 6u: return r3.rgb;
-    case 7u: return ivec3(r3.a);
+    case 7u: return vec3(r3.a);
     case 8u: return tex.rgb;
-    case 9u: return ivec3(tex.a);
+    case 9u: return vec3(tex.a);
     case 10u: return ras.rgb;
-    case 11u: return ivec3(ras.a);
-    case 12u: return ivec3(255);
-    case 13u: return ivec3(128);
+    case 11u: return vec3(ras.a);
+    case 12u: return vec3(255.0);
+    case 13u: return vec3(128.0);
     case 14u: return kc;
-    default: return ivec3(0);
+    default: return vec3(0.0);
   }
 }
-int alpha_in(uint i, ivec4 tex, ivec4 ras, int ka) {  // APREV A0 A1 A2 TEXA RASA KONST ZERO
+float alpha_in(uint i, vec4 tex, vec4 ras, float ka) {  // APREV A0 A1 A2 TEXA RASA KONST ZERO
   switch (i) {
     case 0u: return r0.a;
     case 1u: return r1.a;
@@ -367,9 +405,15 @@ int alpha_in(uint i, ivec4 tex, ivec4 ras, int ka) {  // APREV A0 A1 A2 TEXA RAS
     case 4u: return tex.a;
     case 5u: return ras.a;
     case 6u: return ka;
-    default: return 0;
+    default: return 0.0;
   }
 }
+
+vec3 reg_c(uint form, uint i) { return (i & 1u) != 0u ? vec3(regf[form + (i >> 1)].a) : regf[form + (i >> 1)].rgb; }
+
+// The size the game knows of texture map m: its image's, without the internal resolution. In floats, and exact: the
+// fractions are multiples of 1 / 255 or more. Dividing whole numbers took AMD's compiler some 60 instructions a pixel.
+vec2 guest_size(uint m) { return floor(vec2(textureSize(textures[TEXI(m)], 0)) / vec2(TEXS(m)) + 0.001); }
 
 // Indirect lookup i.
 ivec4 indirect(uint i) {
@@ -377,12 +421,12 @@ ivec4 indirect(uint i) {
   uint imap = iref & 7u, icoord = (iref >> 3) & 7u;
   uint ss = R_IND(i < 2u ? 0u : 1u) >> (8u * (i & 1u));
   vec3 t = coord_in(icoord);
-  vec2 uv = (t.z != 0.0 ? t.xy / t.z : t.xy) / vec2(float(1u << (ss & 15u)), float(1u << ((ss >> 4) & 15u)));
+  vec2 uv = (affine(icoord) || t.z == 0.0 ? t.xy : t.xy / t.z) / vec2(float(1u << (ss & 15u)), float(1u << ((ss >> 4) & 15u)));
   if (!TEX_OK(imap)) return ivec4(0);
   if (((SP_SU >> (16u + i)) & 1u) == 0u) {  // texels = coordinate x SU size, as for the regular lookups below
-    ivec2 su = ivec2(int(BP(0x30u + 2u * icoord) & 0xFFFFu), int(BP(0x31u + 2u * icoord) & 0xFFFFu)) + 1;
-    ivec2 isz = textureSize(textures[TEXI(imap)], 0) / TEXS(imap);
-    if (su != isz) uv *= vec2(su) / vec2(isz);
+    vec2 su = vec2((BP(0x30u + 2u * icoord) & 0xFFFFu) + 1u, (BP(0x31u + 2u * icoord) & 0xFFFFu) + 1u);
+    vec2 isz = guest_size(imap);
+    if (su != isz) uv *= su / isz;
   }
   return ivec4(round(texture(textures[TEXI(imap)], uv) * 255.0));
 }
@@ -393,7 +437,7 @@ void stage(uint s, uint ord, uint cc, uint ac, uint icmd, uint ks) {
   uint map = ord & 7u, coord = (ord >> 3) & 7u, chan = (ord >> 7) & 7u;
   bool tex_on = (ord & 0x40u) != 0u;
 
-  ivec4 tex = ivec4(255);
+  vec4 tex = vec4(255.0);
   // Every stage has a texture coordinate, in 1/128 texel, also with the lookup disabled
   // (GX_TEX_DISABLE: the tangent / binormal stages of GXSetTevIndBumpST only compute an offset for
   // the next stage). Without a texture the size is the coordinate's scale, BP 0x30 / 0x31 + 2 *
@@ -401,20 +445,21 @@ void stage(uint s, uint ord, uint cc, uint ac, uint icmd, uint ks) {
   bool lookup = tex_on && TEX_OK(map);
   {
     vec3 t = coord_in(coord);
-    vec2 st = t.z != 0.0 ? t.xy / t.z : t.xy;
-    ivec2 tsize;  // guest texels
+    vec2 st = affine(coord) || t.z == 0.0 ? t.xy : t.xy / t.z;
+    vec2 tsize;  // guest texels
     // The rasteriser scales every coordinate by its SU size into texels, whatever texture is looked up.
     // The SDK keeps that size equal to the texture's; post effects that give texels directly set it to 1.
-    ivec2 susize = ivec2(int(BP(0x30u + 2u * coord) & 0xFFFFu), int(BP(0x31u + 2u * coord) & 0xFFFFu)) + 1;
+    vec2 susize = vec2((BP(0x30u + 2u * coord) & 0xFFFFu) + 1u, (BP(0x31u + 2u * coord) & 0xFFFFu) + 1u);
     tsize = susize;
     if (lookup && ((SP_SU >> s) & 1u) == 0u) {
-      tsize = textureSize(textures[TEXI(map)], 0) / TEXS(map);
-      if (susize != tsize) st *= vec2(susize) / vec2(tsize);
+      tsize = guest_size(map);
+      if (SP_ON && (SP_SU >> 24) == s + 1u) st *= pc.su_scale;
+      else if (susize != tsize) st *= susize / tsize;
     }
     if (icmd == 0u) {
       if (lookup)
-        tex = ivec4(round(((pc.flags & kSoftFx) != 0u ? soft_lookup(TEXI(map), st)
-                                                       : texture(textures[TEXI(map)], st)) * 255.0));
+        tex = round((R_SOFT() ? soft_lookup(TEXI(map), st)
+                                                       : texture(textures[TEXI(map)], st)) * 255.0);
       if (shadow != 0u && lookup) {
         if ((shadow & 2u) != 0u && map == ((shadow >> 5) & 7u)) {
           tex.b = tex.r;  // an IA8 texture's intensity: blue holds the low byte
@@ -423,7 +468,7 @@ void stage(uint s, uint ord, uint cc, uint ac, uint icmd, uint ks) {
           shadow_ref = shadow_value(st.x);
         }
       }
-      prev_tc = ivec2(st * vec2(tsize) * 128.0);
+      prev_tc = ivec2(st * tsize * 128.0);
     } else {
       uint bt = icmd & 3u, fmt = (icmd >> 2) & 3u, bias = (icmd >> 4) & 7u, mid = (icmd >> 9) & 15u;
       uint sw = (icmd >> 13) & 7u, tw = (icmd >> 16) & 7u;
@@ -436,7 +481,7 @@ void stage(uint s, uint ord, uint cc, uint ac, uint icmd, uint ks) {
       if ((bias & 1u) != 0u) crd.x += bv;
       if ((bias & 2u) != 0u) crd.y += bv;
       if ((bias & 4u) != 0u) crd.z += bv;
-      ivec2 fix = ivec2(st * vec2(tsize) * 128.0);  // coordinate in 1/128 texel
+      ivec2 fix = ivec2(st * tsize * 128.0);  // coordinate in 1/128 texel
       ivec2 off = ivec2(0);
       if (mid >= 1u && mid <= 3u) {
         uint b = 0x06u + 3u * (mid - 1u);
@@ -471,68 +516,92 @@ void stage(uint s, uint ord, uint cc, uint ac, uint icmd, uint ks) {
       if (fb) tc += prev_tc;
       prev_tc = tc;
       if (lookup) {
-        vec2 st2 = vec2(tc) / (vec2(tsize) * 128.0);
-        tex = ivec4(round(textureGrad(textures[TEXI(map)], st2, dFdx(st), dFdy(st)) * 255.0));
+        vec2 st2 = vec2(tc) / (tsize * 128.0);
+        tex = round(textureGrad(textures[TEXI(map)], st2, dFdx(st), dFdy(st)) * 255.0);
       }
     }
   }
   last_tex = tex;
   tex = swap(tex, (ac >> 2) & 3u);
-  ivec4 ras = chan == 0u ? ras0 : chan == 1u ? ras1 : ivec4(0);
+  vec4 ras = chan == 0u ? ras0 : chan == 1u ? ras1 : vec4(0.0);
   ras = swap(ras, ac & 3u);
+  const bool flat_ras = one_colour(chan);
+  vec4 ras_f = vec4(0.0);  // as a factor
+  if (flat_ras) {
+    uvec4 q = draw_colour(chan);
+    ras_f = swap(vec4(q + (q >> 7)), ac & 3u);
+  }
 
   uint kcsel = (s & 1u) != 0u ? (ks >> 14) & 31u : (ks >> 4) & 31u;
   uint kasel = (s & 1u) != 0u ? (ks >> 19) & 31u : (ks >> 9) & 31u;
-  ivec3 kc = konst_c(kcsel);
-  int ka = konst_a(kasel);
+  vec3 kc = konst_c(kcsel);
+  float ka = konst_a(kasel);
 
-  ivec3 ca = colour_in((cc >> 12) & 15u, tex, ras, kc), cb = colour_in((cc >> 8) & 15u, tex, ras, kc);
-  ivec3 ccc = colour_in((cc >> 4) & 15u, tex, ras, kc), cd = colour_in(cc & 15u, tex, ras, kc);
-  int aa = alpha_in((ac >> 13) & 7u, tex, ras, ka), ab = alpha_in((ac >> 10) & 7u, tex, ras, ka);
-  int acc = alpha_in((ac >> 7) & 7u, tex, ras, ka), ad = alpha_in((ac >> 4) & 7u, tex, ras, ka);
+  uint sa = (cc >> 12) & 15u, sb = (cc >> 8) & 15u, sc = (cc >> 4) & 15u;
+  uint ta = (ac >> 13) & 7u, tb = (ac >> 10) & 7u, tc = (ac >> 7) & 7u;
+  vec3 ca = fresh_c(sa) ? reg_c(4u, sa) : low8(colour_in(sa, tex, ras, kc), wide_c(sa));
+  vec3 cb = fresh_c(sb) ? reg_c(4u, sb) : low8(colour_in(sb, tex, ras, kc), wide_c(sb));
+  vec3 ccc = colour_in(sc, tex, ras, kc), cd = colour_in(cc & 15u, tex, ras, kc);
+  float aa = fresh_a(ta) ? regf[4u + ta].a : low8(vec3(alpha_in(ta, tex, ras, ka)), wide_a(ta)).x;
+  float ab = fresh_a(tb) ? regf[4u + tb].a : low8(vec3(alpha_in(tb, tex, ras, ka)), wide_a(tb)).x;
+  float acc = alpha_in(tc, tex, ras, ka), ad = alpha_in((ac >> 4) & 7u, tex, ras, ka);
 
-  ivec3 cres;
+  const bool caz = sa == 15u, cbz = sb == 15u, ccz = sc == 15u, cco = sc == 12u || (sc == 14u && kcsel == 0u);
+  const bool aaz = ta == 7u, abz = tb == 7u, acz = tc == 7u, aco = tc == 6u && kasel == 0u;
+  vec3 cres;
   uint cbias = (cc >> 16) & 3u, cscale = (cc >> 20) & 3u;
   bool csub = ((cc >> 18) & 1u) != 0u;
   if (cbias == 3u) {  // compare: op bit 18 (0 GT, 1 EQ), scale bits select R8 / GR16 / BGR24 / RGB8
-    ivec3 a8 = ca & 255, b8 = cb & 255;
     if (cscale == 3u) {
-      bvec3 m = csub ? equal(a8, b8) : greaterThan(a8, b8);
-      cres = cd + ivec3(m.x ? ccc.x : 0, m.y ? ccc.y : 0, m.z ? ccc.z : 0);
+      bvec3 m = csub ? equal(ca, cb) : greaterThan(ca, cb);
+      cres = cd + vec3(m.x ? ccc.x : 0.0, m.y ? ccc.y : 0.0, m.z ? ccc.z : 0.0);
     } else {
-      int va = cscale == 0u ? a8.r : cscale == 1u ? (a8.g << 8 | a8.r) : (a8.b << 16 | a8.g << 8 | a8.r);
-      int vb = cscale == 0u ? b8.r : cscale == 1u ? (b8.g << 8 | b8.r) : (b8.b << 16 | b8.g << 8 | b8.r);
+      vec3 w = vec3(1.0, cscale >= 1u ? 256.0 : 0.0, cscale == 2u ? 65536.0 : 0.0);
+      float va = dot(ca, w), vb = dot(cb, w);
       bool m = csub ? va == vb : va > vb;
-      cres = cd + (m ? ccc : ivec3(0));
-      if ((shadow & 3u) == 2u && map == ((shadow >> 5) & 7u)) cres = cd + ivec3(round(vec3(ccc) * shadow_amount));
+      cres = cd + (m ? ccc : vec3(0.0));
+      if ((shadow & 3u) == 2u && map == ((shadow >> 5) & 7u)) cres = cd + round(ccc * shadow_amount);
     }
   } else {
-    cres = ivec3(tev_op(ca.r, cb.r, ccc.r, cd.r, cbias, csub, cscale), tev_op(ca.g, cb.g, ccc.g, cd.g, cbias, csub, cscale),
-                 tev_op(ca.b, cb.b, ccc.b, cd.b, cbias, csub, cscale));
+    vec3 cf = fresh_c(sc) ? reg_c(8u, sc)
+              : flat_ras && (sc == 10u || sc == 11u) ? (sc == 10u ? ras_f.rgb : vec3(ras_f.a))
+              : SP_ON && sc == 14u && kcsel >= 0x0Cu ? (kcsel <= 0x0Fu ? regf[4u + kcsel].rgb : vec3(comp(regf[16u + ((kcsel - 0x10u) & 3u)], (kcsel - 0x10u) >> 2)))
+              : factor(low8(ccc, wide_c(sc)));
+    cres = tev_op(ca, cb, cf, cd, cbias, csub, cscale, caz, cbz, ccz, cco);
   }
-  if (((cc >> 19) & 1u) != 0u) cres = clamp(cres, 0, 255);
-  else cres = clamp(cres, -1024, 1023);
+  const bool cclamp = ((cc >> 19) & 1u) != 0u, aclamp = ((ac >> 19) & 1u) != 0u;
+  // Cannot leave 0-255: a mean of two such values with nothing added (halved or not), one of them picked, or d alone.
+  const uint sd = cc & 15u, td = (ac >> 4) & 7u;
+  const bool cnone = (ccz && caz) || (cco && cbz) || (caz && cbz);
+  const bool cin = SP_ON && (cbias == 3u ? sd == 15u && !wide_c(sc)
+                             : cbias == 0u && (cscale == 0u || cscale == 3u) && (cnone ? !wide_c(sd) : sd == 15u && !csub));
+  if (!cin) cres = cclamp ? clamp(cres, 0.0, 255.0) : clamp(cres, -1024.0, 1023.0);
 
-  int ares;
+  float ares;
   uint abias = (ac >> 16) & 3u, ascale = (ac >> 20) & 3u;
   bool asub = ((ac >> 18) & 1u) != 0u;
   if (abias == 3u) {
-    int va, vb;
-    if (ascale == 3u) { va = aa & 255; vb = ab & 255; }
-    else {
-      ivec3 a8 = ca & 255, b8 = cb & 255;
-      va = ascale == 0u ? a8.r : ascale == 1u ? (a8.g << 8 | a8.r) : (a8.b << 16 | a8.g << 8 | a8.r);
-      vb = ascale == 0u ? b8.r : ascale == 1u ? (b8.g << 8 | b8.r) : (b8.b << 16 | b8.g << 8 | b8.r);
-    }
+    vec3 w = vec3(1.0, ascale >= 1u ? 256.0 : 0.0, ascale == 2u ? 65536.0 : 0.0);
+    float va = ascale == 3u ? aa : dot(ca, w), vb = ascale == 3u ? ab : dot(cb, w);
     bool m = asub ? va == vb : va > vb;
-    ares = ad + (m ? acc : 0);
+    ares = ad + (m ? acc : 0.0);
   } else {
-    ares = tev_op(aa, ab, acc, ad, abias, asub, ascale);
+    float af = fresh_a(tc) ? regf[8u + tc].a : flat_ras && tc == 5u ? ras_f.a
+               : SP_ON && tc == 6u && kasel >= 0x10u ? comp(regf[16u + ((kasel - 0x10u) & 3u)], (kasel - 0x10u) >> 2)
+               : factor(low8(vec3(acc), wide_a(tc))).x;
+    ares = tev_op(vec3(aa), vec3(ab), vec3(af), vec3(ad), abias, asub, ascale, aaz, abz, acz, aco).x;
   }
-  if (((ac >> 19) & 1u) != 0u) ares = clamp(ares, 0, 255);
-  else ares = clamp(ares, -1024, 1023);
+  const bool anone = (acz && aaz) || (aco && abz) || (aaz && abz);
+  const bool ain = SP_ON && (abias == 3u ? td == 7u && !wide_a(tc)
+                             : abias == 0u && (ascale == 0u || ascale == 3u) && (anone ? !wide_a(td) : td == 7u && !asub));
+  if (!ain) ares = aclamp ? clamp(ares, 0.0, 255.0) : clamp(ares, -1024.0, 1023.0);
 
   uint cdst = (cc >> 22) & 3u, adst = (ac >> 22) & 3u;
+  if (SP_ON) {
+    wide = cclamp || cin ? wide & ~(1u << cdst) : wide | (1u << cdst);
+    wide = aclamp || ain ? wide & ~(16u << adst) : wide | (16u << adst);
+    fresh &= ~((1u << cdst) | (16u << adst));
+  }
   if (cdst == 0u) r0.rgb = cres;
   else if (cdst == 1u) r1.rgb = cres;
   else if (cdst == 2u) r2.rgb = cres;
@@ -549,12 +618,12 @@ void run_stages(uint stages) {
 }
 
 void main() {
-  r0 = reg_pair(BP(0xE0u), BP(0xE1u));
-  r1 = reg_pair(BP(0xE2u), BP(0xE3u));
-  r2 = reg_pair(BP(0xE4u), BP(0xE5u));
-  r3 = reg_pair(BP(0xE6u), BP(0xE7u));
-  ras0 = ivec4(round(clamp(in_col0, 0.0, 1.0) * 255.0));
-  ras1 = ivec4(round(clamp(in_col1, 0.0, 1.0) * 255.0));
+  r0 = regf[0];
+  r1 = regf[1];
+  r2 = regf[2];
+  r3 = regf[3];
+  ras0 = one_colour(0u) ? vec4(draw_colour(0u)) : round(in_col0 * 255.0);  // (0-1 at the vertices, so between them too)
+  ras1 = one_colour(1u) ? vec4(draw_colour(1u)) : round(in_col1 * 255.0);
 
   uint gen = R_GEN();
   uint stages = ((gen >> 10) & 15u) + 1u;
@@ -567,42 +636,47 @@ void main() {
 #ifdef SHSM_GBUF
   // Draws lit by a local light: the stages run twice, first with the channel colour that is left
   // without that light (its result is kept), then as the game set them up.
-  ivec3 unlit = ivec3(0);
+  vec3 unlit = vec3(0.0);
   if (pc.rt_light != 0u) {
-    ivec4 s0 = r0, s1 = r1, s2 = r2, s3 = r3, lit = ras0;
-    ras0.rgb = ivec3(round(clamp(in_rest, 0.0, 1.0) * 255.0));
+    vec4 s0 = r0, s1 = r1, s2 = r2, s3 = r3, lit = ras0;
+    ras0.rgb = round(clamp(in_rest, 0.0, 1.0) * 255.0);
     run_stages(stages);
-    unlit = clamp(r0.rgb, 0, 255);
+    unlit = clamp(r0.rgb, 0.0, 255.0);
     r0 = s0;
     r1 = s1;
     r2 = s2;
     r3 = s3;
     ras0 = lit;
     prev_tc = ivec2(0);
+    wide = fresh = 0xFFu;
   }
 #endif
   run_stages(stages);
 
-  ivec4 outc = clamp(r0, 0, 255);
+  vec4 outc = r0;
+  if (!SP_ON || (wide & 1u) != 0u) outc.rgb = clamp(outc.rgb, 0.0, 255.0);
+  if (!SP_ON || (wide & 16u) != 0u) outc.a = clamp(outc.a, 0.0, 255.0);
+  if (NO_ALPHA()) outc.a = 0.0;
   // Alpha test BP 0xF3: ref0 0-7, ref1 8-15, comp0 16-18, comp1 19-21, logic 22-23 (and or xor xnor).
-  uint at = R_AT();
-  bool t0 = alpha_cmp((at >> 16) & 7u, outc.a, int(at & 255u));
-  bool t1 = alpha_cmp((at >> 19) & 7u, outc.a, int((at >> 8) & 255u));
+  uint at = R_AT(), aref = BP(0xF3u);
+  bool t0 = alpha_cmp((at >> 16) & 7u, outc.a, float(aref & 255u));
+  bool t1 = alpha_cmp((at >> 19) & 7u, outc.a, float((aref >> 8) & 255u));
   uint logic = (at >> 22) & 3u;
   bool pass = logic == 0u ? (t0 && t1) : logic == 1u ? (t0 || t1) : logic == 2u ? (t0 != t1) : (t0 == t1);
   if (!pass) discard;
 
   // Depth as the pixel engine sees it: 24-bit Z (the vertex shader writes z / 2^24).
-  int z = clamp(int(round(gl_FragCoord.z * 16777216.0)), 0, 0xFFFFFF);
+  float zp = clamp(round(gl_FragCoord.z * 16777216.0), 0.0, 16777215.0);  // (whole numbers up to 2^24: exact in floats)
   // Z textures, BP 0xF4 bias / 0xF5 bits 0-1 format (Z8, Z16, Z24X8), 2-3 op (off, add,
   // replace): the last stage's texel as depth. Only fog reads it here (no depth write).
   uint zt2 = R_ZT();
   uint zop = (zt2 >> 2) & 3u;
   if (zop == 1u || zop == 2u) {
     uint zf = zt2 & 3u;
-    int tz = zf == 0u ? last_tex.r : zf == 1u ? (last_tex.r << 8 | last_tex.g) : (last_tex.r << 16 | last_tex.g << 8 | last_tex.b);
+    ivec4 lt = ivec4(last_tex);
+    int tz = zf == 0u ? lt.r : zf == 1u ? (lt.r << 8 | lt.g) : (lt.r << 16 | lt.g << 8 | lt.b);
     int zb = int(BP(0xF4u) & 0xFFFFFFu);
-    z = clamp((zop == 2u ? 0 : z) + tz + zb, 0, 0xFFFFFF);
+    zp = float(clamp((zop == 2u ? 0 : int(zp)) + tz + zb, 0, 0xFFFFFF));
   }
   // Fog, BP 0xEE A, 0xEF B magnitude, 0xF0 B shift, 0xF1 C + projection (bit 20) + function
   // (bits 21-23: 2 linear, 4 exp, 5 exp2, 6 backward exp, 7 backward exp2), 0xF2 colour. A and C
@@ -611,49 +685,51 @@ void main() {
   uint f3 = R_FOG();
   uint fsel = (f3 >> 21) & 7u;
   if (fsel >= 2u) {
-    float fa = uintBitsToFloat(BP(0xEEu) << 12), fc = uintBitsToFloat((f3 & 0xFFFFFu) << 12);
+    vec4 fp = regf[21];
     float ze;
     if (((f3 >> 20) & 1u) == 0u) {  // perspective
       // GXSetFog stores b = B_MAG * 2^(shift - 24) and A = a / 2^shift, so
       // ze = a / (b - z / 2^24) = A * 2^24 / (B_MAG - (z >> shift)).
-      int bmag = int(BP(0xEFu) & 0xFFFFFFu), bsh = int(BP(0xF0u) & 31u);
-      int den = bmag - (z >> bsh);
-      ze = den != 0 ? fa * 16777216.0 / float(den) : 0.0;
+      float den = fp.z - floor(zp * fp.w);
+      ze = den != 0.0 ? fp.x / den : 0.0;
     } else {
-      ze = fa * float(z) / 16777215.0;
+      ze = uintBitsToFloat(BP(0xEEu) << 12) * zp / 16777215.0;
     }
-    float f = clamp(ze - fc, 0.0, 1.0);
+    float f = clamp(ze - fp.y, 0.0, 1.0);
     if (fsel == 4u) f = 1.0 - exp2(-8.0 * f);
     else if (fsel == 5u) f = 1.0 - exp2(-8.0 * f * f);
     else if (fsel == 6u) f = exp2(-8.0 * (1.0 - f));
     else if (fsel == 7u) f = exp2(-8.0 * (1.0 - f) * (1.0 - f));
-    int fi = int(round(f * 256.0));
-    uint fcol = BP(0xF2u);
-    ivec3 fogc = ivec3(int((fcol >> 16) & 255u), int((fcol >> 8) & 255u), int(fcol & 255u));
-    outc.rgb = (outc.rgb * (256 - fi) + fogc * fi) >> 8;
+    float fi = round(f * 256.0);  // whole numbers below 2^24: exact in floats, whose multiplication is the fast one
+    vec3 fogc = regf[20].rgb;
+    outc.rgb = floor((outc.rgb * (256.0 - fi) + fogc * fi) * (1.0 / 256.0));
 #ifdef SHSM_GBUF
-    unlit = (unlit * (256 - fi) + fogc * fi) >> 8;
+    unlit = floor((unlit * (256.0 - fi) + fogc * fi) * (1.0 / 256.0));
 #endif
   }
 
 #ifdef SHSM_GBUF
-  vec3 share = pc.rt_light != 0u ? clamp(vec3(unlit) / vec3(max(outc.rgb, ivec3(1))), 0.0, 1.0) : vec3(1.0);
+  vec3 share = pc.rt_light != 0u ? clamp(unlit / max(outc.rgb, vec3(1.0)), 0.0, 1.0) : vec3(1.0);
 #endif
   if ((shadow & 3u) == 1u) {  // the shadow map: high byte as the game writes it, low byte in blue
     int sv = int(shadow_ref);
-    outc.rb = ivec2(sv >> 8, sv & 255);
+    outc.rb = vec2(float(sv >> 8), float(sv & 255));
   }
   // EFB pixel format (BP 0x43 bits 0-2): 0 RGB8_Z24, 1 RGBA6_Z24, 2 RGB565_Z16.
   uint fmt = R_FMT();
-  if (fmt == 1u) outc = (outc >> 2) * 255 / 63;
-  else if (fmt == 2u) outc = ivec4((outc.r >> 3) * 255 / 31, (outc.g >> 2) * 255 / 63, (outc.b >> 3) * 255 / 31, outc.a);
+  // (q * 255 / 63 and / 31 in whole numbers: the fractions are multiples of 1 / 21 and 1 / 31, so 0.01 is safely between)
+  if (fmt == 1u) outc = floor(floor(outc * 0.25) * (255.0 / 63.0) + 0.01);
+  else if (fmt == 2u) {
+    outc.rb = floor(floor(outc.rb * 0.125) * (255.0 / 31.0) + 0.01);
+    outc.g = floor(floor(outc.g * 0.25) * (255.0 / 63.0) + 0.01);
+  }
   // Formats without alpha keep the TEV alpha here: blending uses it as source alpha; the renderer
   // masks the alpha write and treats destination alpha as 1 for them.
-  out_color = vec4(outc) / 255.0;
+  out_color = outc / 255.0;
   // Destination alpha (GXSetDstAlpha, BP 0x42): the EFB stores the constant as the pixel's alpha;
   // blending still uses the TEV alpha (SDK documentation). Set only for RGBA6 EFBs with alpha
   // updates on; the constant is stored in the EFB's 6 bits like any alpha.
-  if ((pc.flags & kDstAlpha) != 0u) {
+  if (R_DST_ALPHA()) {
 #ifdef SHSM_DUAL
     out_src1 = vec4(out_color.a);
 #endif

@@ -96,6 +96,7 @@ foreach(name efb_encode efb_decode efb_tile efb_untile efb_down efb_down_z efb_c
 endforeach()
 add_custom_target(shsm_shaders DEPENDS ${SHSM_SHADER_HEADERS})
 set(SHSM_GPU_SOURCES runtime/gpu/renderer.cpp runtime/gpu/gpu_thread.cpp runtime/gpu/materials.cpp runtime/gpu/rt.cpp runtime/gpu/post.cpp runtime/gpu/swapchain.cpp runtime/gpu/vertex_loader.cpp runtime/gpu/texture_decode.cpp runtime/gpu/texture_pool.cpp)
+list(APPEND SHSM_GPU_SOURCES runtime/gpu/auto_scale.cpp)  # Match Display on a slow card (gpu/auto_scale.h)
 list(APPEND SHSM_GPU_SOURCES runtime/gpu/prompts.cpp)  # PC button prompts (gpu/prompts.h)
 list(APPEND SHSM_GPU_SOURCES runtime/gpu/hd_textures.cpp)  # the player's own HD texture pack (gpu/hd_textures.h)
 list(APPEND SHSM_GPU_SOURCES runtime/gpu/notice_vk.cpp)  # on-screen notices (core/notice.h)

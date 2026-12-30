@@ -80,6 +80,65 @@ What was cut:
 With a limit of 60 at 4K, five minutes of walking there held 59.9 (averages over 5 s, up to 2,300 draws a picture).
 Without the GPU thread the same walk fell to 46.
 
+## On a slow graphics card
+
+Measured on the graphics part of a Ryzen 9 9950X3D2 (two of AMD's compute units), chosen with `SHSM_GPU=AMD` (a part of the
+card's name). `gxreplay` on three recorded pictures at 1080p (3x), the graphics card's time from `SHSM_GPU_SPLIT=1`:
+
+| | before | after |
+|---|---|---|
+| building yard, 13,700 draws | 23.2 ms | 13.4 ms |
+| a second picture | 25.5 ms | 13.9 ms |
+| a third | 18.3 ms | 10.0 ms |
+
+At 1x they went from 8.0, 7.0 and 5.6 to 4.0, 4.1 and 3.4 ms; the second at 2x from
+14.6 to 8.1. An RTX 5080 at 4K went from 1.2 and 1.5 to 1.08 and 1.26 ms; the last step below made the first 0.08 ms slower there and the second 0.06 faster, cause not looked into.
+
+At 4K (6x) the last step alone, "nothing worked out at every pixel" below, measured in turn with the build before it:
+
+| | before that step | after |
+|---|---|---|
+| building yard | 37.3 ms | 31.5 ms |
+| a second picture | 47.1 ms | 39.3 ms |
+| a third | 33.1 ms | 26.7 ms |
+| main menu | 13.3 ms | 10.1 ms |
+| "Nunchuk is required" | 5.2 ms | 4.9 ms |
+
+The pictures are those of 0.1.18: of 985 at 1x from 107 recorded frames, 979 are equal and 6 differ in one pixel by 1 or 2 of
+255 levels; samples with the general shader, ray tracing and on AMD agree as closely. There are more shaders (149 for the three frames instead of 128), each a little quicker to compile.
+
+With an empty pixel shader the first one took 9.4 ms: the shader's arithmetic was more than half. What the driver made of the
+shaders (`VK_AMD_shader_info` gives the machine code) showed why:
+
+- **Constants the compiler did not see.** The fog function and the alpha test's comparisons were constants joined with
+  bits read at run time, then taken apart again. AMD's compiler kept every fog function and a possible `discard` in every
+  shader. They are now read apart. The soft effects' lookup and destination alpha are constants too.
+- **Whole numbers in floats.** The stages' values stay below 2^24, which a float holds exactly, and AMD's cards multiply
+  32-bit integers at a quarter of the speed. A shader of four stages went from 477 to 197 vector instructions.
+- **No division where a coordinate's third part is always 1**, and none of the low 8 bits taken where a value cannot
+  exceed them.
+- **The vertex shader is specialised as well**: lights, coordinates, and only what the pixel shader reads.
+  (`SHSM_SPEC_VERTEX=0`: not.) About a tenth of the picture's time at 1x, little at 3x.
+- **The copy shaders are made per format**, a few milliseconds each at first use, and the one that writes the game's tiled bytes
+  a 32-bit word at a time instead of byte by byte. `SHSM_EFB_GPU_TEX=check` compares its bytes with the processor's.
+- **No whole-number division for a texture's size.** Passes over the whole picture give coordinates in texels, and two divisions
+  for the size were some 60 instructions of every pixel.
+- **No clamp where a result cannot leave 0 to 255.**
+- **Nothing worked out at every pixel that is the same for the whole draw.** AMD's scalar unit has no floats, so the TEV
+  registers' forms, the fog's numbers and a texture's size against its coordinate's took vector instructions. The processor
+  now puts them next to the registers (`reg_floats`) and in the push constants. A draw with one colour is not interpolated,
+  and alpha that nothing reads is not made. A glow pass over the whole picture went from 67 vector instructions to 21.
+- **The division by 1, again:** the game leaves the post matrices on for nearly every draw, which hid that they are identities.
+  Only on AMD: NVIDIA's interpolation returns a value next to 1, and leaving the division out changed a few pixels.
+
+The main menu needed 13 ms at 4K on this card with some 25 draws: they are layers over the whole picture (video, noise, glow,
+lines), 75 million shaded pixels. The processor was idle. A plain layer costs 1.3 ms there whatever its shader does, which is
+the card's fill rate, and the textured ones, 3.1 ms before, now cost about the same.
+
+Tried without gain: clearing the picture as the shadow map's pass begins, and a target that shaders cannot write to.
+
+What is left at 3x is mostly the scene itself: its draws blend, and hidden parts are drawn in the game's order.
+
 ## GPU thread
 
 `SHSM_GPU_THREAD=1` (on in play): reading the command stream and recording Vulkan work run on two threads.
@@ -133,6 +192,21 @@ The picture is now chosen at the video tick, on the game's thread, and kept (`ru
 a wake-up 0.1 ms late gave 123 steps back in 35 s before; chosen at the tick, none. `--selftest presenter` plays it
 through. The log's `presenter:` line now counts pictures "out of order": none
 in a window at 240 and at 60, 30 s each from the start of the game, where 0.1.19 had about 6 at 240. Not tried in play in a window.
+
+## Match Display on a slow card
+
+"Match Display" (`SHSM_RES_SCALE=auto`) looked only at the monitor. In a player's log (Radeon RX 550, 1600 x 900, so 3x) play ran
+at 23 pictures a second (median) with the card busy 96 % of the time, 42 ms a picture; a view with 1,100 draws took as long as one
+with 13,000, so it was mostly pixels.
+
+The game now looks at the card every 5 s of play (at least 500 draws a picture, so no menus and films). After a minute:
+
+- If more than half of that was under 57 pictures a second because the card needed over 16.7 ms, the next start uses the highest scale
+  that would fit were all of the time pixels, but not below 2x (720p). Where that was not enough, the next session goes on.
+- Below the monitor's scale it goes up again once nine tenths would fit in 13.3 ms at the higher one.
+
+A limit above 60 does not count as too slow. The scale is kept with the card's number in `userdata\cache\auto_scale.txt`; delete it to
+start afresh. The log says `Match Display:` when it changes. `--selftest resolution` tests the rule. Not measured: an RX 550 at 720p.
 
 ## Frames that never reach the screen
 

@@ -2,6 +2,7 @@
 // GX vertex uber-shader: position / normal matrices, projection, viewport, lighting channels,
 // texture coordinate generation (YAGCD "XF"; matrix and register addresses in gx_common.glsl).
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
 #include "gx_common.glsl"
 
 layout(location = 0) in vec3 in_pos;
@@ -25,6 +26,42 @@ layout(location = 11) out vec3 out_vp;
 layout(location = 12) out vec3 out_rest;  // ray-traced shadows: colour channel 0 without its local lights
 #endif
 
+// Specialised pipelines (renderer.cpp spec_vertex_words): the registers that choose what is computed, as in
+// gx_uber.frag. Outputs the pixel shader does not read are constants. With VP_ON false everything is read per draw.
+layout(constant_id = 75) const uint VP_ON = 0u;     // bit 0 on, 1 orthographic, 2 post matrices, 4-7 kHasNormal .. kHasCol1,
+                                                    // 8-15 coordinates read, 16-17 colours read, 20-28 matrix index per vertex (slots 0-8)
+layout(constant_id = 76) const uint VP_CTRL0 = 0u;  // XF 0x100E-0x1011
+layout(constant_id = 77) const uint VP_CTRL1 = 0u;
+layout(constant_id = 78) const uint VP_CTRL2 = 0u;
+layout(constant_id = 79) const uint VP_CTRL3 = 0u;
+layout(constant_id = 80) const uint VP_GEN0 = 0u;   // XF 0x1040 + i, bit 16: normalize before the post matrix
+layout(constant_id = 81) const uint VP_GEN1 = 0u;
+layout(constant_id = 82) const uint VP_GEN2 = 0u;
+layout(constant_id = 83) const uint VP_GEN3 = 0u;
+layout(constant_id = 84) const uint VP_GEN4 = 0u;
+layout(constant_id = 85) const uint VP_GEN5 = 0u;
+layout(constant_id = 86) const uint VP_GEN6 = 0u;
+layout(constant_id = 87) const uint VP_GEN7 = 0u;
+bool vp_on() { return (VP_ON & 1u) != 0u; }
+uint R_FLAGS() { return vp_on() ? (VP_ON >> 4) & 15u : pc.flags; }
+uint R_CTRL(uint i) {
+  if (!vp_on()) return XF(0x100Eu + i);
+  return i == 0u ? VP_CTRL0 : i == 1u ? VP_CTRL1 : i == 2u ? VP_CTRL2 : VP_CTRL3;
+}
+uint R_TEXGEN(uint i) {
+  if (!vp_on()) return (XF(0x1040u + i) & 0xFFFFu) | (XF(0x1050u + i) & 0x100u) << 8;
+  switch (i) {
+    case 0u: return VP_GEN0;
+    case 1u: return VP_GEN1;
+    case 2u: return VP_GEN2;
+    case 3u: return VP_GEN3;
+    case 4u: return VP_GEN4;
+    case 5u: return VP_GEN5;
+    case 6u: return VP_GEN6;
+    default: return VP_GEN7;
+  }
+}
+
 // a row of a position / texture matrix, and of a post matrix (a from 0x500): places in the snapshot, not addresses
 vec4 row_at(uint i) {
   i += pc.xf_base;
@@ -41,14 +78,14 @@ uint mtx_index(uint slot) {  // slot 0: position, 1-8: texture 0-7
   else if (slot <= 3u) pv = (in_mtx.x >> (8u * slot)) & 255u;
   else if (slot <= 7u) pv = (in_mtx.y >> (8u * (slot - 4u))) & 255u;
   else pv = in_mtx.z & 255u;
-  if (pv != 255u) return pv & 63u;
+  if (vp_on() ? ((VP_ON >> (20u + slot)) & 1u) != 0u : pv != 255u) return pv & 63u;
   uint a = XF(0x1018u), b = XF(0x1019u);  // MATINDEX A (pos, tex0-3) / B (tex4-7), 6 bits each
   if (slot <= 4u) return (a >> (6u * slot)) & 63u;
   return (b >> (6u * (slot - 5u))) & 63u;
 }
 
 vec4 vtx_color(uint i) {
-  if ((pc.flags & (i == 0u ? kHasCol0 : kHasCol1)) != 0u) return i == 0u ? in_col0 : in_col1;
+  if ((R_FLAGS() & (i == 0u ? kHasCol0 : kHasCol1)) != 0u) return i == 0u ? in_col0 : in_col1;
   return vec4(1.0);
 }
 
@@ -93,7 +130,7 @@ vec4 lit(uint ctrl, vec4 mat, vec4 amb, vec4 vcol, vec3 P, vec3 N) {
   if ((ctrl & 2u) == 0u) return m;
   vec4 sum = (ctrl & 0x40u) != 0u ? vcol : amb;
   uint mask = ((ctrl >> 2) & 15u) | (((ctrl >> 11) & 15u) << 4);
-  for (uint l = 0u; l < 8u; ++l) {
+  [[unroll]] for (uint l = 0u; l < 8u; ++l) {
     if ((mask & (1u << l)) == 0u) continue;
     bool local;
     sum += light_term(ctrl, l, P, N, local);
@@ -108,7 +145,7 @@ vec4 lit_rest(uint ctrl, vec4 mat, vec4 amb, vec4 vcol, vec3 P, vec3 N) {
   if ((ctrl & 2u) == 0u) return m;
   vec4 sum = (ctrl & 0x40u) != 0u ? vcol : amb;
   uint mask = ((ctrl >> 2) & 15u) | (((ctrl >> 11) & 15u) << 4);
-  for (uint l = 0u; l < 8u; ++l) {
+  [[unroll]] for (uint l = 0u; l < 8u; ++l) {
     if ((mask & (1u << l)) == 0u) continue;
     bool local;
     vec4 t = light_term(ctrl, l, P, N, local);
@@ -125,7 +162,7 @@ void main() {
   uint na = 0x400u + (pm & 31u) * 3u;
   mat3 nm = transpose(mat3(nf(na), nf(na + 1u), nf(na + 2u), nf(na + 3u), nf(na + 4u), nf(na + 5u), nf(na + 6u),
                            nf(na + 7u), nf(na + 8u)));
-  vec3 N = (pc.flags & kHasNormal) != 0u ? normalize(nm * in_nrm) : vec3(0.0, 0.0, 1.0);
+  vec3 N = (R_FLAGS() & kHasNormal) != 0u ? normalize(nm * in_nrm) : vec3(0.0, 0.0, 1.0);
   vec3 Bn = nm * in_bin, Tn = nm * in_tan;
 #ifdef SHSM_GBUF
   out_vn = N;
@@ -136,7 +173,7 @@ void main() {
   float p0 = XFf(0x1020u), p1 = XFf(0x1021u), p2 = XFf(0x1022u), p3 = XFf(0x1023u), p4p = XFf(0x1024u),
         p5 = XFf(0x1025u);
   vec4 c;
-  if (XF(0x1026u) == 0u) c = vec4(p0 * P.x + p1 * P.z, p2 * P.y + p3 * P.z, p4p * P.z + p5, -P.z);
+  if (vp_on() ? (VP_ON & 2u) == 0u : XF(0x1026u) == 0u) c = vec4(p0 * P.x + p1 * P.z, p2 * P.y + p3 * P.z, p4p * P.z + p5, -P.z);
   else c = vec4(p0 * P.x + p1, p2 * P.y + p3, p4p * P.z + p5, 1.0);
 
   // Viewport XF 0x101A-0x101F: wd, ht, zrange, xorig, yorig, farz; BP 0x59 scissor offset (x, y in
@@ -155,10 +192,14 @@ void main() {
   vec4 v0 = vtx_color(0u), v1 = vtx_color(1u);
   vec4 amb0 = unpack_rgba(XF(0x100Au)), amb1 = unpack_rgba(XF(0x100Bu));
   vec4 mat0 = unpack_rgba(XF(0x100Cu)), mat1 = unpack_rgba(XF(0x100Du));
-  out_col0 = vec4(lit(XF(0x100Eu), mat0, amb0, v0, P, N).rgb, lit(XF(0x1010u), mat0, amb0, v0, P, N).a);
-  out_col1 = vec4(lit(XF(0x100Fu), mat1, amb1, v1, P, N).rgb, lit(XF(0x1011u), mat1, amb1, v1, P, N).a);
+  const bool use0 = !vp_on() || (VP_ON & 0x50000u) == 0x10000u, use1 = !vp_on() || (VP_ON & 0xA0000u) == 0x20000u;
+  vec4 c0 = vec4(0.0), c1 = vec4(0.0);
+  if (use0) c0 = vec4(lit(R_CTRL(0u), mat0, amb0, v0, P, N).rgb, lit(R_CTRL(2u), mat0, amb0, v0, P, N).a);
+  if (use1) c1 = vec4(lit(R_CTRL(1u), mat1, amb1, v1, P, N).rgb, lit(R_CTRL(3u), mat1, amb1, v1, P, N).a);
+  out_col0 = c0;
+  out_col1 = c1;
 #ifdef SHSM_GBUF
-  out_rest = pc.rt_light != 0u ? lit_rest(XF(0x100Eu), mat0, amb0, v0, P, N).rgb : out_col0.rgb;
+  out_rest = pc.rt_light != 0u && use0 ? lit_rest(R_CTRL(0u), mat0, amb0, v0, P, N).rgb : c0.rgb;
 #endif
 
   // Texgen XF 0x1040 + i: bit 1 STQ, 2 input ABC1, 4-6 type (0 regular, 1 emboss, 2 / 3 colour),
@@ -166,12 +207,13 @@ void main() {
   // Post-transform (XF 0x1012 bit 0): XF 0x1050 + i bits 0-5 matrix (0x500 + 4n), bit 8 normalize.
   vec4 tcs[4] = vec4[4](in_tc01, in_tc23, in_tc45, in_tc67);
   uint ngen = XF(0x103Fu);
-  for (uint i = 0u; i < 8u; ++i) {
-    if (i >= ngen) {
+  const bool post_on = vp_on() ? (VP_ON & 4u) != 0u : (XF(0x1012u) & 1u) != 0u;
+  [[unroll]] for (uint i = 0u; i < 8u; ++i) {
+    if (vp_on() ? ((VP_ON >> (8u + i)) & 1u) == 0u : i >= ngen) {
       out_tc[i] = vec3(0.0, 0.0, 1.0);
       continue;
     }
-    uint g = XF(0x1040u + i);
+    uint g = R_TEXGEN(i);
     uint type = (g >> 4) & 7u, src = (g >> 7) & 31u;
     vec4 s;
     if (src == 0u) s = vec4(in_pos, 1.0);
@@ -185,20 +227,21 @@ void main() {
     } else s = vec4(0.0, 0.0, 1.0, 1.0);
     if ((g & 4u) == 0u && src >= 5u) s.z = 1.0;  // AB11
     vec3 r;
-    if (type == 2u) r = vec3(out_col0.rg, 1.0);
-    else if (type == 3u) r = vec3(out_col1.rg, 1.0);
+    if (type == 2u) r = vec3(c0.rg, 1.0);
+    else if (type == 3u) r = vec3(c1.rg, 1.0);
     else {
       uint m = mtx_index(1u + i) * 4u;
       if ((g & 2u) != 0u) r = vec3(dot(xrow(m), s), dot(xrow(m + 4u), s), dot(xrow(m + 8u), s));
       else r = vec3(dot(xrow(m), s), dot(xrow(m + 4u), s), 1.0);
     }
-    if ((XF(0x1012u) & 1u) != 0u) {
+    if (post_on) {
       uint post = XF(0x1050u + i);
-      if ((post & 0x100u) != 0u) r = normalize(r);
+      if ((g & 0x10000u) != 0u) r = normalize(r);
       uint pa = 0x500u + (post & 63u) * 4u;
       vec4 r4 = vec4(r, 1.0);
       r = vec3(dot(prow(pa), r4), dot(prow(pa + 4u), r4), dot(prow(pa + 8u), r4));
     }
+    if (vp_on() && (g & 0x20000u) != 0u) r.z = 1.0;  // it comes out as 1: the pixel shader does not ask for it
     out_tc[i] = r;
   }
 }

@@ -35,6 +35,7 @@
 
 #include "core/log.h"
 #include "core/png.h"
+#include "gpu/auto_scale.h"
 #include "gpu/gpu_thread.h"
 #include "gpu/hd_textures.h"
 #include "gpu/prompts.h"
@@ -95,7 +96,7 @@ constexpr uint32_t kEfbW = 640, kEfbH = 528;
 constexpr uint32_t kMaxTextures = 4096;
 constexpr VkDeviceSize kVertexRing = 64ull << 20, kIndexRing = 16ull << 20, kXfRing = 16ull << 20,
                        kBpRing = 8ull << 20, kUploadRing = 64ull << 20;
-constexpr uint32_t kBpWords = 0x108, kBpAlign = 256;  // (256: the most Vulkan lets a card ask for a uniform buffer's place)
+constexpr uint32_t kBpRegs = 0x108, kBpWords = kBpRegs + 22 * 4, kBpAlign = 256;  // (256: the most Vulkan lets a card ask for a uniform buffer's place)
 // The parts of XF memory the shaders read (gx_common.glsl xf_at): address, words. The whole of it is 16.7 KB, and
 // it went to the graphics card with every new matrix.
 constexpr uint32_t kXfParts[][2] = {{0x000, 0x108}, {0x400, 0x60}, {0x500, 0x108}, {0x600, 0x80}, {0x1000, 0x58}};
@@ -303,7 +304,9 @@ struct Vk {
   VkDescriptorSetLayout cdsl = VK_NULL_HANDLE;
   VkDescriptorPool cpool = VK_NULL_HANDLE;
   VkPipelineLayout clayout = VK_NULL_HANDLE;
-  VkPipeline enc_pipe = VK_NULL_HANDLE, dec_pipe = VK_NULL_HANDLE, tile_pipe = VK_NULL_HANDLE;
+  VkShaderModule enc_mod = VK_NULL_HANDLE, copy_hi_mod = VK_NULL_HANDLE, tile_mod = VK_NULL_HANDLE;
+  std::unordered_map<uint64_t, VkPipeline> copy_pipes;                    // copy_pipeline
+  VkPipeline dec_pipe = VK_NULL_HANDLE;
   VkDescriptorSetLayout tdsl = VK_NULL_HANDLE;
   VkPipelineLayout tlayout = VK_NULL_HANDLE;
   uint64_t tile_bad = 0, tile_ok = 0;
@@ -440,7 +443,6 @@ struct Vk {
   uint64_t n_filter_native = 0;
   bool last_copy_hi = false;  // the copy texture just looked up is sampled at the internal resolution
   uint64_t n_soft_fx = 0;
-  VkPipeline copy_hi_pipe = VK_NULL_HANDLE;
   uint64_t n_down = 0, n_down_skip = 0, n_hi_fused = 0, n_hi_enc = 0, n_hi_skip = 0, n_hi_dec = 0, n_native_fallback = 0;
   VkPipeline down_pipe = VK_NULL_HANDLE, downz_pipe = VK_NULL_HANDLE;
   VkDescriptorSetLayout zdsl = VK_NULL_HANDLE;
@@ -511,7 +513,7 @@ struct Vk {
   struct {
     uint32_t n = 0, first = 0, verts = 0, topo = 0, vat = 0;
     int32_t base = 0;
-    bool tri = false;
+    bool tri = false, flat = false;  // flat: drawn in one colour, no other vertices may join
     VkDeviceSize vend = 0, iend = 0;
   } open;
   uint64_t n_vk_draws = 0;
@@ -525,6 +527,8 @@ struct Vk {
   struct {
     uint64_t key = ~0ull;
     uint32_t tex[8] = {}, shadow = 0;
+    uint32_t vertex[13] = {};
+    float su_scale[2] = {};
     VkPipeline pipe = VK_NULL_HANDLE;
   } same_pipe;
   uint32_t last_bp[kBpWords];
@@ -700,7 +704,7 @@ void split_collect() {  // the graphics card has finished everything
 void split_frame() {  // at the XFB copy, after its wait
   if (!g_split.mode) return;
   g_split.copy = 0;
-  if (++g_split.frames < 100) return;
+  if (++g_split.frames < 40) return;
   std::vector<std::pair<double, uint32_t>> l;
   double sum = 0;
   for (auto& [k, ms] : g_split.ms) l.push_back({ms / g_split.frames, k}), sum += ms / g_split.frames;
@@ -1643,14 +1647,15 @@ bool blend_reads_src_alpha(uint32_t blend) {
 }
 
 // dst_alpha: destination alpha on for this draw (the EFB alpha is the shader's constant, not blended).
-constexpr uint32_t kSpecWords = 75;  // gx_uber.frag constant ids 0-74
+constexpr uint32_t kSpecPixel = 75, kSpecVertex = 13;  // gx_uber.frag constant ids 0-74, gx_uber.vert 75-87
+constexpr uint32_t kSpecWords = kSpecPixel + kSpecVertex;
 
 uint64_t pipeline_key(uint32_t topo, uint32_t blend, bool efb_alpha, bool gbuf, bool normals, bool dst_alpha) {
   return uint64_t(topo) | uint64_t(blend & 0xFFFF) << 2 | uint64_t(efb_alpha) << 18 | uint64_t(gbuf) << 19 |
          uint64_t(gbuf && normals) << 20 | uint64_t(dst_alpha) << 21;
 }
 
-// Any thread. spec: kSpecWords constants for gx_uber.frag, or null for the general shader.
+// Any thread. spec: kSpecWords constants for gx_uber.frag and gx_uber.vert, or null for the general shader.
 std::atomic<uint64_t> g_spec_us{0}, g_spec_max_us{0};  // time the driver took for specialised pipelines
 VkPipeline make_pipeline(uint64_t key, const uint32_t* spec) {
   const uint32_t topo = key & 3, blend = uint32_t(key >> 2) & 0xFFFF;
@@ -1668,7 +1673,7 @@ VkPipeline make_pipeline(uint64_t key, const uint32_t* spec) {
   VkSpecializationMapEntry me[kSpecWords];
   VkSpecializationInfo si{kSpecWords, me, kSpecWords * 4, spec};
   for (uint32_t i = 0; i < kSpecWords; ++i) me[i] = {i, i * 4, 4};
-  if (spec) st[1].pSpecializationInfo = &si;
+  if (spec) st[0].pSpecializationInfo = st[1].pSpecializationInfo = &si;
 
   VkVertexInputBindingDescription bind{0, sizeof(HostVertex), VK_VERTEX_INPUT_RATE_VERTEX};
   VkVertexInputAttributeDescription at[11] = {
@@ -1804,6 +1809,8 @@ struct SpecEntry {
 };
 struct SpecState {
   int mode = 1;
+  bool unit = false;   // coordinates whose third part is 1 are not divided by it: spec_init
+  bool vertex = true;  // SHSM_SPEC_VERTEX=0: the general vertex shader (dev)
   std::unordered_map<uint64_t, std::unique_ptr<SpecEntry>> table;
   std::deque<SpecEntry*> queue;
   std::mutex mu;
@@ -1815,6 +1822,23 @@ struct SpecState {
   uint64_t general = 0, special = 0;  // draws
 } g_spec;
 constexpr uint32_t kSpecMagic = 0x53500001u + kSpecWords * 256;
+
+// 1 + the first stage whose texture is not of its coordinate's size (effects that give texels, HD textures), 0: none.
+// scale: the coordinate's size / the texture's, worked out here once instead of at every pixel.
+uint32_t scaled_stage(const uint32_t* bp, const uint32_t* tex, float* scale) {
+  const uint32_t stages = ((bp[0] >> 10) & 15) + 1;
+  for (uint32_t s = 0; s < stages; ++s) {
+    const uint32_t ord = bp[0x28 + s / 2] >> ((s & 1) ? 12 : 0), t = tex[ord & 7], c = ord >> 3 & 7;
+    if (!(ord & 0x40) || (t & 0xFFFF) == 0xFFFF) continue;
+    const auto& z = v.desc_size[t & 0xFFFF];
+    const uint32_t sx = std::max(1u, t >> 16 & 0xFF), sy = t >> 24 ? t >> 24 : sx;
+    const uint32_t w = z.w / sx, h = z.h / sy, cw = (bp[0x30 + 2 * c] & 0xFFFF) + 1, ch = (bp[0x31 + 2 * c] & 0xFFFF) + 1;
+    if (!w || !h || (w == cw && h == ch)) continue;
+    if (scale) scale[0] = float(cw) / float(w), scale[1] = float(ch) / float(h);
+    return s + 1;
+  }
+  return 0;
+}
 
 void spec_words(const uint32_t* bp, const uint32_t* tex, uint32_t shadow, uint32_t* w) {
   std::memset(w, 0, kSpecWords * 4);
@@ -1856,6 +1880,7 @@ void spec_words(const uint32_t* bp, const uint32_t* tex, uint32_t shadow, uint32
     const uint32_t ord = bp[0x28 + s / 2] >> ((s & 1) ? 12 : 0);
     if ((ord & 0x40) && same_size(ord & 7, ord >> 3 & 7)) w[74] |= 1u << s;
   }
+  w[74] |= scaled_stage(bp, tex, nullptr) << 24;
   for (uint32_t i = 0; i < nind; ++i) {
     const uint32_t r = bp[0x27] >> (6 * i);
     if (same_size(r & 7, r >> 3 & 7)) w[74] |= 0x10000u << i;
@@ -1865,6 +1890,48 @@ void spec_words(const uint32_t* bp, const uint32_t* tex, uint32_t shadow, uint32
     return e ? uint32_t(std::atoi(e)) << 8 : 0u;
   }();
   w[73] |= salt;
+}
+
+// The vertex shader's part, words 75-87 (gx_uber.vert VP_*). bp: which coordinates and colours the pixel shader reads.
+// flags: load_vertices; mtx: the matrix indices of one of the draw's vertices (0xFF: not in the vertices).
+void spec_vertex_words(const uint32_t* bp, const uint32_t* xf, uint32_t flags, const uint32_t* mtx, uint32_t* w) {
+  std::memset(w, 0, kSpecVertex * 4);
+  if (!g_spec.vertex) return;
+  const uint32_t stages = ((bp[0] >> 10) & 15) + 1, nind = std::min((bp[0] >> 16) & 7u, 4u);
+  uint32_t coords = 0, colours = 0;
+  for (uint32_t s = 0; s < stages; ++s) {
+    const uint32_t ord = bp[0x28 + s / 2] >> ((s & 1) ? 12 : 0);
+    if ((ord & 0x40) || nind || (bp[0x10 + s] & 0xFFFFFF)) coords |= 1u << (ord >> 3 & 7);
+    if ((ord >> 7 & 7) < 2) colours |= 1u << (ord >> 7 & 7);
+  }
+  for (uint32_t i = 0; i < nind; ++i) coords |= 1u << (bp[0x27] >> (6 * i + 3) & 7);
+  const uint32_t ngen = std::min(xf[0x103F], 8u);
+  coords &= (1u << ngen) - 1;
+  const bool post = xf[0x1012] & 1;
+  uint32_t slots = 1;  // whose matrix index matters: the position's, and the used coordinates'
+  for (uint32_t i = 0; i < ngen; ++i) {
+    if (!(coords >> i & 1)) continue;
+    const uint32_t g = xf[0x1040 + i], type = g >> 4 & 7;
+    w[5 + i] = (g & 0xFF6) | (post ? (xf[0x1050 + i] & 0x100) << 8 : 0);
+    if (type == 2) colours |= 1;
+    else if (type == 3) colours |= 2;
+    else slots |= 2u << i;
+    // Bit 17: the third component comes out as 1 (nearly always, though the game leaves the post matrices on).
+    auto row = [&](uint32_t a) { return reinterpret_cast<const float*>(xf + a); };
+    auto one = [](const float* r, bool z_is_one) { return r[0] == 0.0f && r[1] == 0.0f && r[2] + r[3] == 1.0f && (r[2] == 0.0f || (z_is_one && r[3] == 0.0f)); };
+    const uint32_t src = g >> 7 & 31;
+    const bool own = (mtx[(1 + i) / 4] >> (8 * ((1 + i) % 4)) & 0xFF) != 0xFF;
+    const uint32_t mi = (i < 4 ? xf[0x1018] >> (6 * i + 6) : xf[0x1019] >> (6 * i - 24)) & 63;
+    bool unit = type == 2 || type == 3 || !(g & 2) || (!own && one(row(mi * 4 + 8), src == 2 || src >= 5));
+    if (post) unit = unit && !(xf[0x1050 + i] & 0x100) && one(row(0x500 + (xf[0x1050 + i] & 63) * 4 + 8), true);
+    w[5 + i] |= uint32_t(unit && g_spec.unit) << 17;
+  }
+  uint32_t per_vertex = 0;
+  for (uint32_t i = 0; i < 9; ++i)
+    if ((slots >> i & 1) && (mtx[i / 4] >> (8 * (i % 4)) & 0xFF) != 0xFF) per_vertex |= 1u << i;
+  if (colours & 1) w[1] = xf[0x100E] & 0x7FFF, w[3] = xf[0x1010] & 0x7FFF;
+  if (colours & 2) w[2] = xf[0x100F] & 0x7FFF, w[4] = xf[0x1011] & 0x7FFF;
+  w[0] = 1 | (xf[0x1026] ? 2 : 0) | (post ? 4 : 0) | (flags & 15) << 4 | coords << 8 | colours << 16 | per_vertex << 20;
 }
 
 uint64_t spec_hash(uint64_t key, const uint32_t* w) {
@@ -1899,10 +1966,11 @@ SpecEntry* spec_add(uint64_t h, uint64_t key, const uint32_t* w, bool remember) 
   return p;
 }
 
-VkPipeline draw_pipeline(uint64_t key, const uint32_t* bp, const uint32_t* tex, uint32_t shadow) {
+VkPipeline draw_pipeline(uint64_t key, const uint32_t* bp, const uint32_t* tex, uint32_t shadow, const uint32_t* vertex) {
   if (g_spec.mode) {
     uint32_t w[kSpecWords];
     spec_words(bp, tex, shadow, w);
+    std::memcpy(w + kSpecPixel, vertex, kSpecVertex * 4);
     const uint64_t h = spec_hash(key, w);
     auto it = g_spec.table.find(h);
     SpecEntry* e = it != g_spec.table.end() ? it->second.get() : spec_add(h, key, w, true);
@@ -1917,6 +1985,12 @@ VkPipeline draw_pipeline(uint64_t key, const uint32_t* bp, const uint32_t* tex, 
 
 void spec_init() {
   if (const char* e = std::getenv("SHSM_SPEC")) g_spec.mode = !std::strcmp(e, "sync") ? 2 : std::atoi(e) != 0;
+  if (const char* e = std::getenv("SHSM_SPEC_VERTEX")) g_spec.vertex = *e != '0';
+  // On AMD's cards an interpolated 1 is exactly 1. NVIDIA's give a value next to it, and the division takes the same error
+  // out of the other two parts: without it a few pixels of a picture change by a level.
+  VkPhysicalDeviceProperties pp;
+  vkGetPhysicalDeviceProperties(v.phys, &pp);
+  g_spec.unit = pp.vendorID == 0x1002;
   if (!g_spec.mode) return;
   const char* dir = std::getenv("SHSM_SHADER_CACHE");  // the folder; the launcher of the game sets it
   if (g_spec.mode == 1 && dir && *dir) {
@@ -2025,7 +2099,72 @@ struct Push {
   uint32_t tex[8];
   uint32_t rt_light;  // gx_common.glsl
   uint32_t rt_mat;    // gx_common.glsl
+  uint32_t col[2];
+  float su_scale[2];
 };
+
+// The registers as the pixel shader calculates with them (gx_common.glsl regf). GX register facts: YAGCD.
+void reg_floats(const gx::GxState& g, float* o) {
+  auto pair = [](uint32_t lo, uint32_t hi, int32_t* c) {  // R, G, B, A: signed 11 bits each
+    const uint32_t f[4] = {lo, hi >> 12, hi, lo >> 12};
+    for (int i = 0; i < 4; ++i) c[i] = int32_t(f[i] << 21) >> 21;
+  };
+  for (uint32_t r = 0; r < 4; ++r) {
+    int32_t q[4], k[4];
+    pair(g.bp[0xE0 + 2 * r], g.bp[0xE1 + 2 * r], q);
+    pair(g.konst[2 * r], g.konst[2 * r + 1], k);
+    for (uint32_t i = 0; i < 4; ++i) {
+      const int32_t ql = q[i] & 255, kl = k[i] & 255;
+      o[4 * r + i] = float(q[i]);
+      o[16 + 4 * r + i] = float(ql);
+      o[32 + 4 * r + i] = float(ql + (ql >> 7));
+      o[48 + 4 * r + i] = float(kl);
+      o[64 + 4 * r + i] = float(kl + (kl >> 7));
+    }
+  }
+  const uint32_t fc = g.bp[0xF2], a = g.bp[0xEE] << 12, k = (g.bp[0xF1] & 0xFFFFF) << 12;
+  o[80] = float(fc >> 16 & 255), o[81] = float(fc >> 8 & 255), o[82] = float(fc & 255), o[83] = 0.0f;
+  std::memcpy(&o[84], &a, 4);
+  o[84] *= 16777216.0f;
+  std::memcpy(&o[85], &k, 4);
+  o[86] = float(g.bp[0xEF] & 0xFFFFFF);
+  o[87] = std::ldexp(1.0f, -int(g.bp[0xF0] & 31));
+}
+
+// A draw with one colour all over: colour channel ch without lighting, its material from the register, or (quad) from
+// vertices that all have the same. Red in the low byte.
+bool one_colour(const gx::GxState& g, uint32_t flags, uint32_t ch, const std::vector<HostVertex>& verts, bool quad, uint32_t* out, bool* from_vertices) {
+  const uint32_t rgb = g.xf[0x100E + ch], a = g.xf[0x1010 + ch];
+  if ((rgb | a) & 2) return false;
+  uint32_t vc = 0xFFFFFFFFu;
+  if (((rgb | a) & 1) && (flags & (ch ? kHasCol1 : kHasCol0))) {
+    if (!quad) return false;
+    vc = ch ? verts[0].col1 : verts[0].col0;
+    for (const HostVertex& t : verts)
+      if ((ch ? t.col1 : t.col0) != vc) return false;
+    *from_vertices = true;
+  }
+  const uint32_t m = _byteswap_ulong(g.xf[0x100C + ch]);
+  *out = ((rgb & 1 ? vc : m) & 0xFFFFFF) | ((a & 1 ? vc : m) & 0xFF000000);
+  return true;
+}
+
+// A flat quad that covers a good part of the picture: these are drawn alone (no later draw joins them, extend_draw).
+bool large_quad(const gx::GxState& g, const gx::Draw& d, const std::vector<HostVertex>& verts) {
+  if ((d.primitive & 0xF8) != 0x80 || d.count != 4 || g.xf[0x1026] != 1 || (verts[0].mtx[0] & 0xFF) != 0xFF) return false;
+  auto f = [&](uint32_t a) {
+    float x;
+    std::memcpy(&x, &g.xf[a], 4);
+    return x;
+  };
+  const uint32_t m = (g.xf[0x1018] & 63) * 4;
+  const float* p = verts[0].pos;
+  const float* q = verts[2].pos;
+  auto side = [&](uint32_t row) {
+    return std::fabs(f(m + row) * (q[0] - p[0]) + f(m + row + 1) * (q[1] - p[1]) + f(m + row + 2) * (q[2] - p[2]));
+  };
+  return side(0) * std::fabs(f(0x1020) * f(0x101A)) * side(4) * std::fabs(f(0x1022) * f(0x101B)) >= 160.0f * 120.0f;
+}
 
 // ---- ray tracing: the world pass (gpu/rt.h) -----------------------------------------------------
 // The world pass is over, or has reached its first blended draw: the scene is complete and every
@@ -2421,7 +2560,7 @@ uint32_t shadow_role(const gx::GxState& g, uint32_t stages, const uint32_t* tex)
 
 // Adds the draw to the open one, when nothing but its vertices is new.
 bool extend_draw(const gx::Draw& d) {
-  if (v.state_new || !v.open.n || !v.rendering || d.vat != v.open.vat || (d.primitive < 0xA8) != v.open.tri) return false;
+  if (v.state_new || !v.open.n || v.open.flat || !v.rendering || d.vat != v.open.vat || (d.primitive < 0xA8) != v.open.tri) return false;
   if (topology(d.primitive) != v.open.topo) return false;
   const VkDeviceSize vbytes = VkDeviceSize(d.count) * sizeof(HostVertex);
   // the ring's next bytes must follow the open draw's, with room for the most indices a primitive can make
@@ -2584,6 +2723,9 @@ void on_draw(const gx::Draw& d) {
     VkDeviceSize o = ring(v.bp, kBpWords * 4, kBpAlign);
     std::memcpy(v.bp.map + o, g.bp, 0x100 * 4);
     std::memcpy(v.bp.map + o + 0x100 * 4, g.konst, 8 * 4);
+    float f[kBpWords - kBpRegs];
+    reg_floats(g, f);
+    std::memcpy(v.bp.map + o + kBpRegs * 4, f, sizeof f);
     v.bp_off = uint32_t(o);
     v.have_bp = true;
   }
@@ -2642,18 +2784,35 @@ void on_draw(const gx::Draw& d) {
       ++v.n_z_clamp;
     }
   }
+  // The alpha a draw makes, when neither blending nor an alpha test reads it and the EFB does not keep it.
+  const bool no_alpha = !dst_a && !v.rt_on && !blend_reads_src_alpha(g.bp[0x41]) && !(efb_alpha && (g.bp[0x41] & 0x10)) &&
+                        (g.bp[0xF3] & 0x3F0000) == 0x3F0000 && !(g.bp[0xF3] & 0x800000);
+  const uint32_t pixel_key = shadow | (pc.flags & 0x20000000u ? 0x100u : 0u) | (pc.flags & 0x80000000u ? 0x200u : 0u) |
+                             (no_alpha ? 0x400u : 0u);  // SP_FMT from bit 8
   const uint64_t pkey = pipeline_key(topo, g.bp[0x41], efb_alpha, v.gbuf, rt_kind != 0, dst_a);
   VkPipeline pipe = v.same_pipe.pipe;
-  if (!v.merge || !pipe || v.bp_new || v.same_pipe.key != pkey || v.same_pipe.shadow != shadow || std::memcmp(v.same_pipe.tex, pc.tex, sizeof pc.tex)) {
+  uint32_t vertex_words[kSpecVertex];
+  static_assert(sizeof vertex_words == sizeof v.same_pipe.vertex);
+  spec_vertex_words(g.bp, g.xf, pc.flags, v.verts[0].mtx, vertex_words);
+  bool flat = false;  // its vertices' one colour is in the push constants
+  if (vertex_words[0] && !v.rt_on)
+    for (uint32_t c = 0; c < 2; ++c)
+      if ((vertex_words[0] >> (16 + c) & 1) && one_colour(g, pc.flags, c, v.verts, large_quad(g, d, v.verts), &pc.col[c], &flat))
+        vertex_words[0] |= 0x40000u << c;
+  if (!v.merge || !pipe || v.bp_new || v.same_pipe.key != pkey || v.same_pipe.shadow != pixel_key || std::memcmp(v.same_pipe.tex, pc.tex, sizeof pc.tex) ||
+      std::memcmp(v.same_pipe.vertex, vertex_words, sizeof vertex_words)) {
     const uint64_t general = g_spec.general;
-    pipe = draw_pipeline(pkey, g.bp, pc.tex, shadow);
+    pipe = draw_pipeline(pkey, g.bp, pc.tex, pixel_key, vertex_words);
+    std::memcpy(v.same_pipe.vertex, vertex_words, sizeof vertex_words);
     v.same_pipe.key = pkey;
     std::memcpy(v.same_pipe.tex, pc.tex, sizeof pc.tex);
-    v.same_pipe.shadow = shadow;
+    v.same_pipe.shadow = pixel_key;
     v.same_pipe.pipe = g_spec.general == general ? pipe : VK_NULL_HANDLE;  // not while its own is compiling
+    scaled_stage(g.bp, pc.tex, v.same_pipe.su_scale);
   } else {
     ++g_spec.special;
   }
+  std::memcpy(pc.su_scale, v.same_pipe.su_scale, sizeof pc.su_scale);
   if (pipe != v.last_pipe) {
     vkCmdBindPipeline(v.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     v.last_pipe = pipe;
@@ -2704,6 +2863,7 @@ void on_draw(const gx::Draw& d) {
   v.open.topo = topo;
   v.open.vat = d.vat;
   v.open.tri = tri;
+  v.open.flat = flat;
   v.open.vend = voff + vbytes;
   v.open.iend = ioff + v.indices.size() * 4;
   if (g_split.mode == 2) {
@@ -3599,6 +3759,31 @@ void efb_clear(const gx::GxState& g, uint32_t sx, uint32_t sy, uint32_t w, uint3
   }
 }
 
+// The copy shaders (efb_encode.comp, efb_copy_hi.comp; efb_tile.comp: format = bits per texel) for one format and one set of
+// flags. The game uses a handful, and each is a few instructions a pixel where the shader for all of them was some hundred.
+VkPipeline copy_pipeline(VkShaderModule module, int32_t format, int32_t flags) {
+  const uint64_t key = uint64_t(module == v.copy_hi_mod ? 1 : module == v.tile_mod ? 2 : 0) << 62 | uint64_t(uint32_t(format)) << 32 | uint32_t(flags);
+  VkPipeline& p = v.copy_pipes[key];
+  if (p) return p;
+  const int32_t data[2] = {format, flags};
+  const VkSpecializationMapEntry me[2] = {{0, 0, 4}, {1, 4, 4}};
+  const VkSpecializationInfo si{2, me, sizeof data, data};
+  VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+  ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+  ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+  ci.stage.module = module;
+  ci.stage.pName = "main";
+  ci.stage.pSpecializationInfo = &si;
+  ci.layout = module == v.tile_mod ? v.tlayout : v.clayout;
+  LARGE_INTEGER t0, t1;
+  QueryPerformanceCounter(&t0);
+  VKCHECK(vkCreateComputePipelines(v.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &p));
+  QueryPerformanceCounter(&t1);
+  log_write(LogLevel::Info, "renderer: copy shader for format %X flags %X in %.1f ms", uint32_t(format), uint32_t(flags),
+            double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(g_qpf.QuadPart));
+  return p;
+}
+
 void on_efb_copy(uint32_t c) {
   if (v.prev_efb_copy) v.prev_efb_copy(c);
   const gx::GxState& g = gx::render_state();
@@ -3828,7 +4013,7 @@ void on_efb_copy(uint32_t c) {
               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
       ++v.n_depth_gpu;
     } else {
-      vkCmdBindPipeline(v.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, v.enc_pipe);
+      vkCmdBindPipeline(v.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, copy_pipeline(v.enc_mod, pc[6], pc[7]));
       vkCmdBindDescriptorSets(v.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, v.clayout, 0, 1, &t.enc_set, 0, nullptr);
       vkCmdPushConstants(v.cmd, v.clayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
       vkCmdDispatch(v.cmd, (tw + 7) / 8, (th + 7) / 8, 1);
@@ -3858,7 +4043,7 @@ void on_efb_copy(uint32_t c) {
                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
                     VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
         ph[7] |= int32_t(only_fmt << 8);
-        vkCmdBindPipeline(v.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, v.copy_hi_pipe);
+        vkCmdBindPipeline(v.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, copy_pipeline(v.copy_hi_mod, ph[6], ph[7]));
         vkCmdBindDescriptorSets(v.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, v.clayout, 0, 1, &only->fused_set, 0, nullptr);
         vkCmdPushConstants(v.cmd, v.clayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof ph, ph);
         vkCmdDispatch(v.cmd, (tw * S + 7) / 8, (th * S + 7) / 8, 1);
@@ -3870,6 +4055,7 @@ void on_efb_copy(uint32_t c) {
         ++v.n_hi_fused;
         ++v.stats.texture_uploads;
       } else {  // format not known yet, or several: the encoded image, decoded when sampled
+        vkCmdBindPipeline(v.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, copy_pipeline(v.enc_mod, ph[6], ph[7]));
         vkCmdBindDescriptorSets(v.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, v.clayout, 0, 1, &t.enc_hi_set, 0, nullptr);
         vkCmdPushConstants(v.cmd, v.clayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof ph, ph);
         vkCmdDispatch(v.cmd, (tw * S + 7) / 8, (th * S + 7) / 8, 1);
@@ -3881,7 +4067,7 @@ void on_efb_copy(uint32_t c) {
     mem_barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
     // the guest bytes, tiled, into the readback ring
-    vkCmdBindPipeline(v.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, v.tile_pipe);
+    vkCmdBindPipeline(v.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, copy_pipeline(v.tile_mod, int32_t(cbits), 0));
     vkCmdBindDescriptorSets(v.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, v.tlayout, 0, 1, &t.tile_set, 0, nullptr);
     uint32_t words = row_bytes / 4 * rows;
     int32_t tp[8] = {int32_t(tw), int32_t(th), int32_t(cbits), int32_t(row_bytes / 4), int32_t(rows), int32_t(toff / 4), 0, 0};
@@ -4028,6 +4214,7 @@ void on_efb_copy(uint32_t c) {
                        n ? v.gpu_ms / n : 0.0, n ? double(v.stats.draws - v.draws_logged) / n : 0.0, n ? double(v.n_vk_draws) / n : 0.0,
                        (unsigned long long)v.stats.submits, (unsigned long long)v.early_submits);
     uint64_t frames = v.xfb_copies - g_last_xfb;
+    if (frames) auto_scale_note(double(frames) / el, v.gpu_ms / double(frames), double(v.stats.draws - v.draws_logged) / double(frames));
     k += std::snprintf(buf + k, sizeof buf - k, " | GPU waits per XFB copy %.2f (",
                        frames ? double(v.stats.submits - g_last_submits) / frames : 0.0);
     for (int i = 0; i < kWaitReasons; ++i) {
@@ -4263,10 +4450,11 @@ bool renderer_init(std::string* err) {
   vkEnumeratePhysicalDevices(v.inst, &n, nullptr);
   std::vector<VkPhysicalDevice> devs(n);
   vkEnumeratePhysicalDevices(v.inst, &n, devs.data());
+  const char* const wanted = std::getenv("SHSM_GPU");  // dev: a part of the card's name, to measure on another one
   for (auto d : devs) {
     VkPhysicalDeviceProperties p;
     vkGetPhysicalDeviceProperties(d, &p);
-    if (p.apiVersion < VK_API_VERSION_1_3) continue;
+    if (p.apiVersion < VK_API_VERSION_1_3 || (wanted && *wanted && !std::strstr(p.deviceName, wanted))) continue;
     if (!v.phys || p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) v.phys = d;
   }
   if (!v.phys) {
@@ -4416,6 +4604,9 @@ bool renderer_init(std::string* err) {
       sc = (pw + 639) / 640;
       log_write(LogLevel::Info, "renderer: SHSM_RES_SCALE=auto: display %ux%u, 16:9 picture %u wide -> %ux", w, h, pw,
                 std::clamp(sc, 1u, 8u));
+      VkPhysicalDeviceProperties pp;
+      vkGetPhysicalDeviceProperties(v.phys, &pp);
+      sc = auto_scale_init(std::clamp(sc, 1u, 8u), uint64_t(pp.vendorID) << 32 | pp.deviceID, std::getenv("SHSM_SHADER_CACHE"));
     } else if (sv == "4k" || sv == "2160p" || sv == "2160") sc = 6;
     else if (sv.size() > 1 && sv.back() == 'p') sc = (uint32_t(std::atoi(sv.c_str())) + 359) / 360;
     else sc = uint32_t(std::atoi(sv.c_str()));
@@ -4637,8 +4828,8 @@ bool renderer_init(std::string* err) {
       VKCHECK(vkCreateComputePipelines(v.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &pl));
       return pl;
     };
-    v.enc_pipe = comp(efb_encode_comp, sizeof efb_encode_comp);
-    v.copy_hi_pipe = comp(efb_copy_hi_comp, sizeof efb_copy_hi_comp);
+    v.enc_mod = shader(efb_encode_comp, sizeof efb_encode_comp);
+    v.copy_hi_mod = shader(efb_copy_hi_comp, sizeof efb_copy_hi_comp);
     {  // depth copies: sampled depth buffer -> encoded image
       VkDescriptorSetLayoutBinding zb[2] = {
           {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
@@ -4699,7 +4890,7 @@ bool renderer_init(std::string* err) {
       ci.stage.module = shader(efb_tile_comp, sizeof efb_tile_comp);
       ci.stage.pName = "main";
       ci.layout = v.tlayout;
-      VKCHECK(vkCreateComputePipelines(v.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &v.tile_pipe));
+      v.tile_mod = ci.stage.module;
       ci.stage.module = shader(efb_untile_comp, sizeof efb_untile_comp);
       VKCHECK(vkCreateComputePipelines(v.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &v.untile_pipe));
     }
@@ -4808,12 +4999,15 @@ bool renderer_init(std::string* err) {
     zw[0].dstSet = zw[1].dstSet = v.down_lin_set;
     vkUpdateDescriptorSets(v.dev, 2, zw, 0, nullptr);
     if (const char* e = std::getenv("SHSM_RES_DOWN")) v.down_lin = std::strcmp(e, "exact") != 0;
-    auto compz = [](const uint32_t* code, size_t bytes, VkPipelineLayout layout) {
+    const VkSpecializationMapEntry se{0, 0, 4};
+    const VkSpecializationInfo ss{1, &se, 4, &v.scale};  // efb_down_lin.comp SCALE
+    auto compz = [](const uint32_t* code, size_t bytes, VkPipelineLayout layout, const VkSpecializationInfo* spec = nullptr) {
       VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
       ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
       ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
       ci.stage.module = shader(code, bytes);
       ci.stage.pName = "main";
+      ci.stage.pSpecializationInfo = spec;
       ci.layout = layout;
       VkPipeline pl;
       VKCHECK(vkCreateComputePipelines(v.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &pl));
@@ -4821,7 +5015,7 @@ bool renderer_init(std::string* err) {
     };
     v.down_pipe = compz(efb_down_comp, sizeof efb_down_comp, v.clayout);
     v.downz_pipe = compz(efb_down_z_comp, sizeof efb_down_z_comp, v.zlayout);
-    v.down_lin_pipe = compz(efb_down_lin_comp, sizeof efb_down_lin_comp, v.zlayout);
+    v.down_lin_pipe = compz(efb_down_lin_comp, sizeof efb_down_lin_comp, v.zlayout, &ss);
   }
   if (const char* e = std::getenv("SHSM_SHOT_HIRES")) v.shot_every = std::strtoull(e, nullptr, 10);
   if (const char* e = std::getenv("SHSM_SHOT_SCREEN")) std::sscanf(e, "%ux%u", &v.screen_w, &v.screen_h);

@@ -1,5 +1,5 @@
 // Entry point of the recompiled game.
-//   shsm_game [--headless] [--seconds N] [--gamedata DIR] [--user DIR] [--log FILE] [--selftest threads|audio|display|speaker|notice|controls|presenter|prompts|input]
+//   shsm_game [--headless] [--seconds N] [--gamedata DIR] [--user DIR] [--log FILE] [--selftest threads|audio|display|speaker|notice|controls|presenter|prompts|input|resolution]
 #include <windows.h>
 
 #include <cstdio>
@@ -28,6 +28,7 @@
 #include "input/input.h"
 #include "input/pads.h"
 #if SHSM_HAVE_VULKAN
+#include "gpu/auto_scale.h"
 #include "gpu/gpu_thread.h"
 #include "gpu/prompts.h"
 #include "gpu/renderer.h"
@@ -207,6 +208,7 @@ int main(int argc, char** argv) {
   if (opt.selftest == "settings") return shsm::settings::selftest(opt.userdata);  // settings.ini
   if (opt.selftest == "controls") return shsm::input::selftest_controls(opt.userdata + "/controls_test");  // F1 overlay PNGs
 #if SHSM_HAVE_VULKAN
+  if (opt.selftest == "resolution") return shsm::gpu::selftest_auto_scale(opt.userdata);  // Match Display on a slow card
   if (opt.selftest == "presenter") return shsm::selftest_presenter();  // the order pictures are shown in
   if (opt.selftest == "prompts") return shsm::gpu::prompts::selftest((opt.userdata + "/prompts_test").c_str());  // button icons
 #endif
