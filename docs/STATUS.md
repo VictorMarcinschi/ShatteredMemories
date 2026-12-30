@@ -1,6 +1,6 @@
 # Status
 
-29 December 2026, version 0.1.19.
+30 December 2026, version 0.1.20.
 
 ## Checked
 

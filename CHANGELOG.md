@@ -1,6 +1,6 @@
 # Changes
 
-## Not released yet
+## 0.1.20
 
 - Resolution "Match Display" goes lower at the next start if the graphics card was too slow for the monitor's resolution, down
   to 720p, and back up when there is room. A resolution you choose yourself is never changed.
