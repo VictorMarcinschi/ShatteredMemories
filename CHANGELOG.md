@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.1.21
 
 - Mirrors that stayed black or blank now show their reflection, such as the wardrobe and the bathroom mirror in Lisa's flat and
   the mirror behind the bar in the brothel.
