@@ -617,6 +617,10 @@ void run_stages(uint stages) {
     stage(s, R_ORD(s / 2u) >> ((s & 1u) != 0u ? 12u : 0u), R_TEV(2u * s), R_TEV(2u * s + 1u), R_ICMD(s), R_KS(s / 2u));
 }
 
+// The pixel is what the last stage made, whichever register it names (bits 22-23), colour and alpha each. Nearly
+// every draw ends in PREV; some mirrors add their reflection in a last stage that names C0 (docs/DISCOVERY.md).
+vec4 tev_register(uint i) { return i == 0u ? r0 : i == 1u ? r1 : i == 2u ? r2 : r3; }
+
 void main() {
   r0 = regf[0];
   r1 = regf[1];
@@ -633,6 +637,7 @@ void main() {
   if (nind > 2u) indtex2 = indirect(2u);
   if (nind > 3u) indtex3 = indirect(3u);
   shadow = R_SHADOW();
+  const uint out_c = (R_TEV(2u * stages - 2u) >> 22) & 3u, out_a = (R_TEV(2u * stages - 1u) >> 22) & 3u;
 #ifdef SHSM_GBUF
   // Draws lit by a local light: the stages run twice, first with the channel colour that is left
   // without that light (its result is kept), then as the game set them up.
@@ -641,7 +646,7 @@ void main() {
     vec4 s0 = r0, s1 = r1, s2 = r2, s3 = r3, lit = ras0;
     ras0.rgb = round(clamp(in_rest, 0.0, 1.0) * 255.0);
     run_stages(stages);
-    unlit = clamp(r0.rgb, 0.0, 255.0);
+    unlit = clamp(tev_register(out_c).rgb, 0.0, 255.0);
     r0 = s0;
     r1 = s1;
     r2 = s2;
@@ -653,9 +658,9 @@ void main() {
 #endif
   run_stages(stages);
 
-  vec4 outc = r0;
-  if (!SP_ON || (wide & 1u) != 0u) outc.rgb = clamp(outc.rgb, 0.0, 255.0);
-  if (!SP_ON || (wide & 16u) != 0u) outc.a = clamp(outc.a, 0.0, 255.0);
+  vec4 outc = vec4(tev_register(out_c).rgb, tev_register(out_a).a);
+  if (!SP_ON || (wide & (1u << out_c)) != 0u) outc.rgb = clamp(outc.rgb, 0.0, 255.0);
+  if (!SP_ON || (wide & (16u << out_a)) != 0u) outc.a = clamp(outc.a, 0.0, 255.0);
   if (NO_ALPHA()) outc.a = 0.0;
   // Alpha test BP 0xF3: ref0 0-7, ref1 8-15, comp0 16-18, comp1 19-21, logic 22-23 (and or xor xnor).
   uint at = R_AT(), aref = BP(0xF3u);
