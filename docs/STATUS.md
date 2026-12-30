@@ -36,7 +36,8 @@
 ## Not checked yet
 
 - Hide Black Bars in later cutscenes: what the bars covered there.
-- A soft line at the right and bottom edge that a player saw in a dark place (issue 7): not found in recorded frames, cause unknown.
+- The line at the right and bottom edge (issue 7) is gone in recorded frames and in two places of the running game, without a window;
+  not yet confirmed by the player who saw it.
 - Pictures chosen at the video tick ([PERFORMANCE.md](PERFORMANCE.md)): on the 60 Hz TV of the player who saw the judder.
 - The clock that follows the monitor ([PERFORMANCE.md](PERFORMANCE.md)): with G-Sync or FreeSync. On a player's 60 Hz TV, in fullscreen, it keeps in step (their log).
 - The other languages after the main menu. The pause menu's page about holding things still describes the Wii Remote in them.

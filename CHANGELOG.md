@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- No more bright line at the right and bottom edge of the picture, which showed in dark places.
+
 ## 0.1.21
 
 - Mirrors that stayed black or blank now show their reflection, such as the wardrobe and the bathroom mirror in Lisa's flat and

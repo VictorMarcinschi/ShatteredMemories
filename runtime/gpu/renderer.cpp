@@ -349,6 +349,9 @@ struct Vk {
   // mask, scissored to the copy's rectangle); off, vkCmdClearAttachments clears colour and alpha both.
   bool masked_clear = false;
   bool fill_edge = true;  // SHSM_FILL_EDGE=0 off: see fill_from_edge
+  bool corner_edge = true;  // SHSM_CORNER_EDGE=0 off: see inside_corner
+  struct Corner { uint32_t w, h, stride; };
+  std::unordered_map<uint32_t, Corner> last_copy;  // by address: the size of the newest texture copy there
   VkPipelineLayout clear_layout = VK_NULL_HANDLE;
   VkPipeline clear_pipe[2] = {};  // [0] colour only (alpha kept), [1] alpha only (colour kept)
   uint64_t n_masked_drawn = 0;
@@ -2528,6 +2531,69 @@ void fill_from_edge(const gx::GxState& g, const gx::Draw& d) {
   }
 }
 
+uint32_t tex_bits(uint32_t tfmt);
+uint32_t block_row_bytes(uint32_t bits, uint32_t w);
+// The glow's last step: the game copies its 160 x 120 picture into the corner of a 320 x 240 texture that still holds the
+// scene, and stretches that corner over the screen. At the right and bottom edge the linear filter reads the texel after
+// the corner: a line of the scene in dark places (by these numbers on the Wii too). A quad that ends exactly where the newest copy at
+// its texture's address does is cut at the last texel's centre, and the strip after the cut shows that texel.
+bool inside_corner(const gx::GxState& g, const gx::Draw& d, std::vector<HostVertex>& verts) {
+  if (!v.corner_edge || d.count != 4 || (d.primitive & 0xF8) != 0x80 || g.xf[0x1026] != 1) return false;
+  const uint32_t ord = g.bp[0x28], m = ord & 7;
+  if ((g.bp[0x00] & 0xF) != 1 || ((g.bp[0x00] >> 16) & 7) || !(ord & 0x40) || ((ord >> 3) & 7)) return false;
+  if (!((g.bp[tex_reg(m, 0x80)] >> 4) & 1)) return false;  // not filtered
+  const auto it = v.last_copy.find((g.bp[tex_reg(m, 0x94)] & 0xFFFFFF) << 5);
+  if (it == v.last_copy.end()) return false;
+  const uint32_t img0 = g.bp[tex_reg(m, 0x88)], bits = tex_bits((img0 >> 20) & 0xF);
+  const uint32_t size[2] = {(img0 & 0x3FF) + 1, ((img0 >> 10) & 0x3FF) + 1}, part[2] = {it->second.w, it->second.h};
+  if ((part[0] >= size[0] && part[1] >= size[1]) || !bits || it->second.stride != block_row_bytes(bits, size[0])) return false;
+  constexpr uint32_t kOne = 0x3F800000;
+  const uint32_t t = ((g.xf[0x1018] >> 6) & 63) * 4;  // the coordinates reach the texture unchanged
+  if (g.xf[t] != kOne || g.xf[t + 1] || g.xf[t + 2] || g.xf[t + 3] || g.xf[t + 4] || g.xf[t + 5] != kOne || g.xf[t + 6] || g.xf[t + 7])
+    return false;
+  float lo[2], hi[2], cut[2];
+  bool any = false;
+  for (uint32_t a = 0; a < 2; ++a) {
+    lo[a] = hi[a] = verts[0].tc[a];
+    for (uint32_t i = 1; i < 4; ++i) lo[a] = std::min(lo[a], verts[i].tc[a]), hi[a] = std::max(hi[a], verts[i].tc[a]);
+    const float su = float((g.bp[0x30 + a] & 0xFFFF) + 1);
+    cut[a] = hi[a];
+    // (a coordinate over the whole texture: its wrap mode clamps)
+    if (part[a] < size[a] && std::fabs(hi[a] * su - float(part[a])) < 0.01f && lo[a] * su < float(part[a]) - 1.0f)
+      cut[a] = (float(part[a]) - 0.5f) / su, any = true;
+  }
+  if (!any || lo[0] >= hi[0] || lo[1] >= hi[1]) return false;
+  const HostVertex* at[4] = {};  // by corner: bit 0 the far s, bit 1 the far t
+  uint32_t corner[4];
+  for (uint32_t i = 0; i < 4; ++i) {
+    const HostVertex& q = verts[i];
+    if ((q.tc[0] != lo[0] && q.tc[0] != hi[0]) || (q.tc[1] != lo[1] && q.tc[1] != hi[1]) || q.col0 != verts[0].col0 || q.col1 != verts[0].col1)
+      return false;
+    corner[i] = uint32_t(q.tc[0] == hi[0]) | uint32_t(q.tc[1] == hi[1]) << 1;
+    at[corner[i]] = &q;
+  }
+  if (!at[0] || !at[1] || !at[2] || !at[3]) return false;
+  HostVertex out[16];
+  uint32_t n = 0;
+  for (uint32_t cell = 0; cell < 4; ++cell) {  // bit 0: the strip after the cut in s, bit 1: in t
+    if (((cell & 1) && cut[0] == hi[0]) || ((cell & 2) && cut[1] == hi[1])) continue;
+    for (uint32_t i = 0; i < 4; ++i) {
+      HostVertex& o = out[n++] = verts[0];
+      float f[2];
+      for (uint32_t a = 0; a < 2; ++a) {
+        const bool strip = (cell >> a) & 1, far_end = (corner[i] >> a) & 1;
+        const float place = strip ? (far_end ? hi[a] : cut[a]) : (far_end ? cut[a] : lo[a]);
+        f[a] = place == hi[a] ? 1.0f : (place - lo[a]) / (hi[a] - lo[a]);
+        o.tc[a] = std::min(place, cut[a]);
+      }
+      for (uint32_t k = 0; k < 3; ++k)
+        o.pos[k] = (at[0]->pos[k] * (1 - f[0]) + at[1]->pos[k] * f[0]) * (1 - f[1]) + (at[2]->pos[k] * (1 - f[0]) + at[3]->pos[k] * f[0]) * f[1];
+    }
+  }
+  verts.assign(out, out + n);
+  return true;
+}
+
 bool depth_ramp(uint32_t addr) {
   if (v.ramp_addr == addr && v.ramp_frame == v.frame) return v.ramp_ok;
   v.ramp_addr = addr;
@@ -2583,10 +2649,12 @@ bool extend_draw(const gx::Draw& d) {
   {
     Scoped timer(kVertex);
     const bool moved = v.scale > 1 && v.fill_edge && may_fill(gx::render_state(), d);
-    if (moved || !load_more_vertices(d, reinterpret_cast<HostVertex*>(v.vtx.map + v.open.vend))) {
+    const bool corner = v.corner_edge && d.count == 4 && (d.primitive & 0xF8) == 0x80 && gx::render_state().xf[0x1026] == 1;
+    if (moved || corner || !load_more_vertices(d, reinterpret_cast<HostVertex*>(v.vtx.map + v.open.vend))) {
       v.verts.clear();
       load_vertices(d, v.verts);
       if (moved) fill_from_edge(gx::render_state(), d);
+      if (corner && inside_corner(gx::render_state(), d, v.verts)) return false;  // more vertices: a draw of its own
       std::memcpy(v.vtx.map + v.open.vend, v.verts.data(), vbytes);
     }
   }
@@ -2670,11 +2738,13 @@ void on_draw(const gx::Draw& d) {
     pc.flags = load_vertices(d, v.verts);
   }
   if (v.scale > 1 && v.fill_edge) fill_from_edge(g, d);
+  inside_corner(g, d, v.verts);
+  const uint32_t nverts = uint32_t(v.verts.size());
   Scoped rec(kRecord);
   const uint32_t topo = topology(d.primitive);
   VkDeviceSize vbytes = v.verts.size() * sizeof(HostVertex);
-  v.indices.resize(size_t(d.count) * 3);
-  v.indices.resize(put_indices(d.primitive, 0, d.count, v.indices.data()));
+  v.indices.resize(size_t(nverts) * 3);
+  v.indices.resize(put_indices(d.primitive, 0, nverts, v.indices.data()));
   if (v.indices.empty()) return;
   if (rt_kind) pc.rt_light = rt::light_slot(g.xf);
   uint32_t mtx_slot = 255;  // reflections: the draw's position matrix slot (rt::scene_add)
@@ -2871,7 +2941,7 @@ void on_draw(const gx::Draw& d) {
   v.open.n = uint32_t(v.indices.size());  // recorded by close_draw
   v.open.first = uint32_t(ioff / 4);
   v.open.base = int32_t(voff / sizeof(HostVertex));
-  v.open.verts = d.count;
+  v.open.verts = nverts;
   v.open.topo = topo;
   v.open.vat = d.vat;
   v.open.tri = tri;
@@ -3827,6 +3897,7 @@ void on_efb_copy(uint32_t c) {
     log_once(0x7E600000ull, LogLevel::Info, "renderer: depth (Z24) EFB copies in use (%s)",
              v.depth_gpu && v.gpu_tex ? "on the GPU" : "through guest memory");
 
+  if (!to_xfb) v.last_copy[dest] = {tw, th, stride};
   uint32_t cbits = copy_bits(fmt);
   bool gpu_path = !to_xfb && v.gpu_tex && cbits && (!depth || v.depth_gpu);
   bool need_efb = !gpu_path || v.gpu_tex == 2;  // pixels for the CPU path (XFB, other formats, check)
@@ -4723,6 +4794,7 @@ bool renderer_init(std::string* err) {
   v.fs = shader(gx_uber_frag, sizeof gx_uber_frag);
   if (v.dst_alpha) v.fs_dual = shader(gx_uber_d_frag, sizeof gx_uber_d_frag);
   if (const char* e = std::getenv("SHSM_FILL_EDGE")) v.fill_edge = std::atoi(e) != 0;
+  if (const char* e = std::getenv("SHSM_CORNER_EDGE")) v.corner_edge = std::atoi(e) != 0;
   if (const char* e = std::getenv("SHSM_MASKED_CLEAR")) v.masked_clear = std::atoi(e) != 0;
   if (v.masked_clear) {  // the masked EFB clear (efb_clear): no vertex input, no depth, colour mask per pipeline
     VkPushConstantRange cpr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};

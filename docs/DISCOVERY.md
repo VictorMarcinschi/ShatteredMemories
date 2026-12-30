@@ -95,6 +95,13 @@ at 640 x 480 covers every pixel centre, but above it leaves the first finer pixe
 picture. `fill_from_edge` in `runtime/gpu/renderer.cpp` starts such quads at the edge (`SHSM_FILL_EDGE=0` turns it off).
 The black bars of cutscenes are strips from pixel 0.5 on, with the same line; of those only the corners at the edge move.
 
+## The glow's edge
+
+The game makes its glow at 160 x 120, copies it into the corner of the 320 x 240 texture that still holds the scene at half size,
+and stretches that corner over the screen. At the right and bottom edge the linear filter reads one texel past the corner: a
+line of the scene, two pixels wide at 640 x 480, seen in dark places. The numbers are the game's own, so the Wii should show it
+too. `inside_corner` in `runtime/gpu/renderer.cpp` cuts such a quad at the last texel's centre (`SHSM_CORNER_EDGE=0` turns it off).
+
 ## Mirrors
 
 A mirror is a cReflector (list at 0x8052B388, next at +0x38; +0xA8 on, +0x54 in view). Before the scene, 0x8007D7CC draws it
