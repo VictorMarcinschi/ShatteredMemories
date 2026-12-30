@@ -2504,15 +2504,27 @@ void smaa_note_draw(const gx::GxState& g) {
 // at the original size that covers every pixel centre. Above it, the finer pixels before 0.5 stay as they were, a line
 // of the previous picture at the top and left. In a shadow map that line is what everything outside the lamp's cone
 // reads: strips of light and shadow that change with the picture. Such quads start at the first finer pixel's centre.
+//
+// The black bars of cutscenes are plain strips of four from pixel 0.5 on: the scene showed as a line at the top and left.
+// Of a strip only the corners at the screen's edge move, so that its other sides stay where they are.
+bool may_fill(const gx::GxState& g, const gx::Draw& d) {
+  const uint32_t kind = d.primitive & 0xF8;
+  return d.count == 4 && (kind == 0x80 || kind == 0x98) && !(g.bp[0x00] & 0xF) && g.xf[0x1026] == 1;
+}
+
 void fill_from_edge(const gx::GxState& g, const gx::Draw& d) {
-  if ((d.primitive & 0xF8) != 0x80 || d.count != 4 || (g.bp[0x00] & 0xF) || g.xf[0x1026] != 1) return;
+  if (!may_fill(g, d)) return;
   const uint32_t m = (g.xf[0x1018] & 63) * 4;
   constexpr uint32_t kHalf = 0x3F000000, kOne = 0x3F800000;
   if (g.xf[m] != kOne || g.xf[m + 1] || g.xf[m + 2] || g.xf[m + 3] != kHalf || g.xf[m + 4] || g.xf[m + 5] != kOne ||
       g.xf[m + 6] || g.xf[m + 7] != kHalf)
     return;
   const float back = 0.5f - 0.5f / float(v.scale);
-  for (HostVertex& t : v.verts) t.pos[0] -= back, t.pos[1] -= back;
+  const bool strip = (d.primitive & 0xF8) == 0x98;
+  for (HostVertex& t : v.verts) {
+    if (!strip || t.pos[0] == 0) t.pos[0] -= back;
+    if (!strip || t.pos[1] == 0) t.pos[1] -= back;
+  }
 }
 
 bool depth_ramp(uint32_t addr) {
@@ -2569,8 +2581,7 @@ bool extend_draw(const gx::Draw& d) {
     return false;
   {
     Scoped timer(kVertex);
-    // (only full-screen quads are moved)
-    const bool moved = v.scale > 1 && v.fill_edge && (d.primitive & 0xF8) == 0x80 && d.count == 4;
+    const bool moved = v.scale > 1 && v.fill_edge && may_fill(gx::render_state(), d);
     if (moved || !load_more_vertices(d, reinterpret_cast<HostVertex*>(v.vtx.map + v.open.vend))) {
       v.verts.clear();
       load_vertices(d, v.verts);

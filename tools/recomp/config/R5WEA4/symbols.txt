@@ -74,6 +74,10 @@ ClockMinStep 0x8052EA54
 GpuWaitSet 0x802AE4EC
 GpuWaitLeft 0x8052B274
 FrameTime 0x80491B40
+BorderPlaceRead 0x800A8A34
+IconDraw 0x800D2834
+IconListRead 0x800D28D0
+IconOpacityRead 0x800D2D1C
 # Places in the objects of the interface and the cutscenes, which are laid out differently on the two discs.
 UiPage 0x15B4
 UiPhoneMode 0x6A4

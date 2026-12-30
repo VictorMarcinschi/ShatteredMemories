@@ -434,21 +434,26 @@ struct App {
     header(c, "Settings", a);
     const auto& t = st::table();
     float y = 226;
+    int sections = 0;
+    for (size_t i = 0; i < t.size(); ++i) sections += !i || std::strcmp(t[i].section, t[i - 1].section);
+    // as far apart as they fit above the hints
+    const float row = std::min(41.0f, (972 - y) / (float(t.size()) - 1 + 0.88f * float(sections))), k0 = row / 41, size = std::max(24.0f, 28 * k0);
+    const float up = 29 * k0, tall = row - 1;
     std::string section;
     for (int i = 0; i < int(t.size()); ++i) {
       const st::Setting& s = t[size_t(i)];
       if (section != s.section) {
         section = s.section;
         c.text(0, section == "game" ? "GAME" : section == "video" ? "DISPLAY" : section == "sound" ? "SOUND" : "CONTROLS", 160, y + 1, 20, with_alpha(kFaint, a), 0, 4);
-        y += 36;
+        y += 0.88f * row;
       }
       const bool f = i == sel;
       if (f) {
         light(960, y);
-        c.fade(130, y - 29, 1090, 40, rgba(255, 244, 214, 0.12f * a), 0.0f, 0.3f, true);
-        c.panel(130, y - 29, 4, 40, with_alpha(kLight, a));
+        c.fade(130, y - up, 1090, tall, rgba(255, 244, 214, 0.12f * a), 0.0f, 0.3f, true);
+        c.panel(130, y - up, 4, tall, with_alpha(kLight, a));
       }
-      c.text(0, s.label, 160, y, 28, with_alpha(f ? kLight : kText, a));
+      c.text(0, s.label, 160, y, size, with_alpha(f ? kLight : kText, a));
       const std::string v = value(s);
       if (s.choices.empty()) {
         const float k = std::clamp((std::strtof(v.c_str(), nullptr) - s.min) / (s.max - s.min), 0.0f, 1.0f);
@@ -460,7 +465,7 @@ struct App {
         std::string label = v;
         for (const st::Choice& ch : s.choices)
           if (v == ch.value) label = ch.label;
-        c.text(0, label, 930, y, 28, with_alpha(f ? kLight : kIce, a), 1);
+        c.text(0, label, 930, y, size, with_alpha(f ? kLight : kIce, a), 1);
       }
       if (f) {
         c.text(1, "<", 760, y, 30, with_alpha(kLight, a), 1);
@@ -470,10 +475,10 @@ struct App {
         float hy = 340;
         for (const std::string& l : c.wrap(0, s.help, 25, 400)) c.text(0, l, 1326, hy, 25, with_alpha(kText, a)), hy += 35;
       }
-      hits.push_back({130, y - 29, 600, 40, kIdSetting + i});
-      hits.push_back({730, y - 29, 200, 40, kIdLess + i});
-      hits.push_back({930, y - 29, 290, 40, kIdMore + i});
-      y += 41;
+      hits.push_back({130, y - up, 600, tall, kIdSetting + i});
+      hits.push_back({730, y - up, 200, tall, kIdLess + i});
+      hits.push_back({930, y - up, 290, tall, kIdMore + i});
+      y += row;
     }
     hints(c, {{"Left / Right", "D-pad", "D-pad", "Change"}, {"R", "Y", "Triangle", "Defaults"}, {"Esc", "B", "Circle", "Back"}});
   }

@@ -13,6 +13,7 @@ namespace shsm::settings {
 
 const std::vector<Setting>& table() {
   static const std::vector<Choice> kOnOff = {{"1", "On", "1"}, {"0", "Off", "0"}};
+  static const std::vector<Choice> kOffOn = {{"0", "Off", "0"}, {"1", "On", "1"}};
   static const std::vector<Setting> t = {
       {"game", "language", "SHSM_LANGUAGE", "Language", "The language of the game's texts and menus, from your disc. The American disc has English, French and Spanish only. It changes the next time the game starts.", "en",
        {{"en", "English", "1"}, {"de", "Deutsch", "2"}, {"fr", "Français", "3"}, {"es", "Español", "4"}, {"it", "Italiano", "5"}}},
@@ -35,6 +36,9 @@ const std::vector<Setting>& table() {
       {"video", "sharpen", "SHSM_SHARPEN", "Sharper Scaling",
        "A sharper filter where the drawn picture and your screen differ in size. F4 switches it while you play.", "0",
        {{"0", "Off", "0"}, {"1", "On", "30"}}},
+      {"video", "hide_crosshair", "SHSM_HIDE_CROSSHAIR", "Hide Crosshair", "Takes away the circle in the middle of the flashlight's light.", "0", kOffOn},
+      {"video", "hide_eye", "SHSM_HIDE_EYE", "Hide Eye Icon", "Takes away the eye that shows where you can look closer.", "0", kOffOn},
+      {"video", "hide_bars", "SHSM_HIDE_BARS", "Hide Black Bars", "Shows the whole picture in cutscenes. The bars may have covered things at its edges that were not meant to be seen.", "0", kOffOn},
       {"sound", "mute", "SHSM_MUTE", "Sound", "Off closes the sound device altogether.", "0", {{"0", "On", ""}, {"1", "Off", "1"}}},
       {"sound", "delay", "SHSM_SOUND_DELAY", "Cutscene Sound Delay",
        "Cutscenes wait for the delay Windows measures for your device. More if lips move too early, less if they move too late.", "0",

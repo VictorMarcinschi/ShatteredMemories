@@ -7,6 +7,9 @@
 - Faster on slower graphics cards: drawing takes over 40 % less of the card's time at 1080p, with the same picture
   (measured on a small AMD Radeon). Shaders are compiled again once.
 - Smoother: now and then a picture was shown too early and the one before it after it, which looked like a short judder.
+- Three new settings under Display, off until you turn them on: Hide Crosshair (the circle in the flashlight's light), Hide Eye
+  Icon and Hide Black Bars (in cutscenes).
+- No more bright line at the top and left of the black bars in cutscenes at higher resolutions.
 
 ## 0.1.19
 

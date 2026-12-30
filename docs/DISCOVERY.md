@@ -93,6 +93,17 @@ receiver compares with its own place on the ramp (TEV R8 greater-than). `SHSM_SH
 Everything outside a lamp's cone reads the edge of its map. The game fills the map with a plain quad from pixel 0.5 on, which
 at 640 x 480 covers every pixel centre, but above it leaves the first finer pixels as they were: a line of the previous
 picture. `fill_from_edge` in `runtime/gpu/renderer.cpp` starts such quads at the edge (`SHSM_FILL_EDGE=0` turns it off).
+The black bars of cutscenes are strips from pixel 0.5 on, with the same line; of those only the corners at the edge move.
+
+## Black bars and the pointer's icons
+
+- **Black bars** (0x800A8DE8): one object, on a list of its own while the bars are there. Its place is at +0xC (0 away, 1 there),
+  its speed at +8. At or below 0 it stops and leaves the list. The scene is drawn behind the bars too.
+- **Icons** (0x800D2D30): the first entry of the list at +0xC of the pointer's object says which icon it has, at +4, in the
+  order of the names at 0x803EED90: 0 is the circle, 1 the menus' arrow, 10 the eye, from 12 on none. The opacity is at +0x84. The
+  same function works out where the pointer is (+0x28), so it has to run even when nothing should show.
+
+`runtime/os/hide.cpp` uses both.
 
 ## Snow
 
