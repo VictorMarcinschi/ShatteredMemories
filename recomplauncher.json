@@ -416,6 +416,75 @@
       }
     },
     {
+      "id": "hide_crosshair",
+      "label": "Hide Crosshair",
+      "help": "Takes away the circle in the middle of the flashlight's light.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "video/hide_crosshair": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "video/hide_crosshair": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "video/hide_crosshair": "0"
+      }
+    },
+    {
+      "id": "hide_eye",
+      "label": "Hide Eye Icon",
+      "help": "Takes away the eye that shows where you can look closer.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "video/hide_eye": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "video/hide_eye": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "video/hide_eye": "0"
+      }
+    },
+    {
+      "id": "hide_bars",
+      "label": "Hide Black Bars",
+      "help": "Shows the whole picture in cutscenes. The bars may have covered things at its edges that were not meant to be seen.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "video/hide_bars": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "video/hide_bars": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "video/hide_bars": "0"
+      }
+    },
+    {
       "id": "sound",
       "label": "Sound",
       "help": "Off closes the sound device altogether.",

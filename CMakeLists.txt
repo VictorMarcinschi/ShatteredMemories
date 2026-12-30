@@ -157,6 +157,7 @@ add_library(shsm_runtime STATIC
   runtime/input/wiimote.cpp
   runtime/input/game_fixes.cpp
   runtime/os/snow.cpp
+  runtime/os/hide.cpp
   runtime/os/start_point.cpp
   runtime/os/cutscene.cpp
   runtime/input/input.cpp

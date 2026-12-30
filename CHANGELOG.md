@@ -3,6 +3,9 @@
 ## Not released yet
 
 - Smoother: now and then a picture was shown too early and the one before it after it, which looked like a short judder.
+- Three new settings under Display, off until you turn them on: Hide Crosshair (the circle in the flashlight's light), Hide Eye
+  Icon and Hide Black Bars (in cutscenes).
+- No more bright line at the top and left of the black bars in cutscenes at higher resolutions.
 
 ## 0.1.19
 

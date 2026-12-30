@@ -19,6 +19,9 @@
 - Ten idle minutes at the title: no lost remote, and the title's movie plays.
 - HD textures from a player's Dolphin pack: in the pawn shop and the frozen railway yard with the same frame times as
   without them, and in 24 recorded frames, which are unchanged without a pack.
+- Hide Crosshair on both discs (street, frozen corridor), Hide Black Bars on both in the first therapy scene, Hide Eye Icon with the icon put
+  up by a test command (European disc). Without a window.
+- The line beside the black bars: gone in five recorded frames at 6x, nothing else in them changed.
 - Set-up from a disc image and from an extracted folder, through the program and as RecompLauncher calls it.
 - Set-up from an ISO and an RVZ without Dolphin in reach; its disc tool downloaded from dolphin-emu.org, through RecompLauncher.
 - Set-up with the compiler downloaded from Microsoft, on a PC whose Visual Studio and Vulkan SDK were left unused: the game
@@ -30,6 +33,8 @@
 
 ## Not checked yet
 
+- Hide Eye Icon where the game shows the eye itself, and Hide Black Bars in later cutscenes: what the bars covered there.
+- A soft line at the right and bottom edge that a player saw in a dark place (issue 7): not found in recorded frames, cause unknown.
 - Pictures chosen at the video tick ([PERFORMANCE.md](PERFORMANCE.md)): in play in a window, and on the 60 Hz TV of the player who saw the judder.
 - The clock that follows the monitor ([PERFORMANCE.md](PERFORMANCE.md)): with G-Sync or FreeSync. On a player's 60 Hz TV, in fullscreen, it keeps in step (their log).
 - The other languages after the main menu. The pause menu's page about holding things still describes the Wii Remote in them.

@@ -33,6 +33,9 @@
 0x8010F0C4 menu_button_click wrap
 0x801096D0 menu_canvas_gone wrap
 0x8010F934 menu_canvas_gone wrap
+# Options: the black bars of cutscenes, the pointer's icon (runtime/os/hide.cpp).
+0x800A8DE8 border_draw wrap
+0x800D2D30 pointer_icon wrap
 # Tests: a new game starts at another place, all mementos in the box (runtime/os/start_point.cpp).
 0x80030DE8 start_point wrap
 0x80168578 memento_collected wrap
