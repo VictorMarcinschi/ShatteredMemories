@@ -1,5 +1,14 @@
 # Changes
 
+## Unreleased
+
+- The set-up no longer uses a Visual Studio whose Clang is older than version 22, such as Visual Studio 2022's: a game built with
+  one crashed right at the start ("exit code 3", issue 9). It downloads the tested compiler instead.
+- The set-up no longer stops with "manifest 'build.ninja' still dirty" when a new release is set up within hours in a time zone
+  west of where it was made.
+- An update unpacked over an older version compiles every changed file. Before, it could leave out some of them without a word,
+  depending on their dates. The first set-up with this version compiles the whole game once.
+
 ## 0.1.24
 
 - New settings, all at the game's original until you change them (issue 12):

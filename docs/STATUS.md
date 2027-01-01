@@ -35,6 +35,8 @@
 - Set-up from an ISO and an RVZ without Dolphin in reach; its disc tool downloaded from dolphin-emu.org, through RecompLauncher.
 - Set-up with the compiler downloaded from Microsoft, on a PC whose Visual Studio and Vulkan SDK were left unused: the game
   has the same machine code as one built with Visual Studio.
+- The set-up since issue 9 (European disc, extracted): with Visual Studio's clang 22 and with the compiler downloaded, each game
+  then 35 seconds without a window; and an update with one source file changed and dated two days back, which was compiled.
 - The American disc (R5WEA4): set-up from a WBFS image; start, menus with "Quit to Desktop", a new profile, a new game up to
   the first therapy scene, a save made with the European disc continued in the streets, flashlight, walking, the phone's
   camera, the pause menu; 60 and 120 pictures a second; the first screens in English, French and Spanish.
@@ -52,6 +54,10 @@
 - The clock that follows the monitor ([PERFORMANCE.md](PERFORMANCE.md)): with G-Sync or FreeSync. On a player's 60 Hz TV, in fullscreen, it keeps in step (their log).
 - The other languages after the main menu. The pause menu's page about holding things still describes the Wii Remote in them.
 - The set-up on a PC that never had Visual Studio.
+- The crash at the start of a game built with clang 19.1.5 (issue 9): the set-up now downloads clang 22 there. That clang is the
+  cause fits the log, but was not reproduced. The player's 0.1.23, set up after Visual Studio was removed, starts.
+- The set-up in a time zone west of the release's (issue 9): reproduced and mended with files dated three hours ahead, not yet
+  by the player.
 - The set-up from CISO, GCZ and WIA images.
 - On the American disc: pursuers, obstacles, dials, mementos, the other phone functions and HD textures. Their addresses were
   carried over from the European disc by comparing the two programs, but were not tried in play.

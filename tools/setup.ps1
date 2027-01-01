@@ -10,9 +10,9 @@ own DolphinTool.exe reads the image: the one on this PC, or with -FetchDolphinTo
 (20 MB, tools\toolchain.ps1). This project never decrypts and holds no keys. Without -Game the files kept from an earlier
 set-up are used (a rebuild after an update).
 
-The game is compiled with the Visual Studio of this PC when it has all that is needed. Otherwise Microsoft's compiler and
-Windows SDK are downloaded into buildtools\ (tools\toolchain.ps1), which takes the two switches: they say that the player has
-accepted Microsoft's licences, https://go.microsoft.com/fwlink/?LinkId=2327714 and https://aka.ms/WinSDKLicenseURL.
+The game is compiled with the Visual Studio of this PC when it has all that is needed, with clang 22 or newer. Otherwise
+Microsoft's compiler and Windows SDK are downloaded into buildtools\ (tools\toolchain.ps1), which takes the two switches: they
+say that the player has accepted Microsoft's licences, https://go.microsoft.com/fwlink/?LinkId=2327714 and https://aka.ms/WinSDKLicenseURL.
 
 -Textures is the player's own HD texture pack for the Wii version, made for Dolphin: the .rar (or .zip, .7z) or the folder it
 unpacks to. What fits this game goes to gamedata\hd_textures.bin (docs/HD_TEXTURES.md); it can be added later too.
@@ -189,6 +189,28 @@ if ($haveFiles -and (Test-Path -LiteralPath $Exe) -and (Test-Path -LiteralPath $
     exit 0
 }
 Remove-Item -LiteralPath $Ready -ErrorAction SilentlyContinue
+
+# --- the dates of the source files ---
+# Ninja compiles what is dated after the last build, and the dates in a release do not tell that: a file changed before the
+# player's last set-up was skipped by the update. So the files whose content is not that of the last set-up are dated now; all
+# of them, once, for a build from before there was a list. Files dated ahead too: a zip keeps local times without their zone,
+# and west of where the release was made Ninja stops at them ("manifest 'build.ninja' still dirty", issue 9).
+$Sources = Join-Path $Data 'sources.txt'  # "<SHA-256> <path>" for each file, written once the dates are right
+$known = New-Object Collections.Generic.HashSet[string]
+if (Test-Path -LiteralPath $Sources) { foreach ($l in [IO.File]::ReadAllLines($Sources)) { [void]$known.Add($l) } }
+$built = Test-Path -LiteralPath (Join-Path $Root 'build\release')
+$now = Get-Date
+$list = foreach ($name in 'CMakeLists.txt', 'CMakePresets.json', 'runtime', 'launcher', 'frontend', 'third_party', 'tests', 'tools', 'prebuilt') {
+    $at = Join-Path $Root $name
+    if (-not (Test-Path -LiteralPath $at)) { continue }
+    foreach ($f in Get-ChildItem -LiteralPath $at -Recurse -File) {
+        $l = "$((Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash) $($f.FullName.Substring($Root.Length + 1))"
+        if ($f.LastWriteTime -gt $now -or ($built -and -not $known.Contains($l))) { $f.LastWriteTime = $now }
+        $l
+    }
+}
+New-Item -ItemType Directory -Force $Data | Out-Null
+[IO.File]::WriteAllLines($Sources, [string[]]$list)
 if ($Textures -and -not (Test-Path -LiteralPath $HdFile)) { Test-Space (Get-Item -LiteralPath $Textures) }  # before the long part
 
 # --- the disc image: what can be said about it before anything is downloaded ---
@@ -218,7 +240,8 @@ $vs = if (Test-Path -LiteralPath $vswhere) { & $vswhere -latest -products * -req
 $installed = $env:SHSM_TOOLCHAIN -ne 'download' -and $vs -and (Test-Path -LiteralPath "$vs\VC\Tools\Llvm\x64\bin\clang-cl.exe") -and
     (Test-Path -LiteralPath "$vs\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe") -and
     (Test-Path -LiteralPath "$vs\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe") -and
-    (Test-Path -Path "${env:ProgramFiles(x86)}\Windows Kits\10\Include\*\um\windows.h")
+    (Test-Path -Path "${env:ProgramFiles(x86)}\Windows Kits\10\Include\*\um\windows.h") -and
+    (Get-ClangMajor "$vs\VC\Tools\Llvm\x64\bin\clang-cl.exe") -ge $OldestClang
 # (SHSM_TOOLCHAIN=download: as if there were none, for tools\release\test_toolchain.ps1)
 # what a set-up once downloaded is used again: the same compiler, so an update compiles only what changed
 $buildArgs = @()
