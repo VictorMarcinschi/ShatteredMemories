@@ -19,7 +19,6 @@
 
 #include "core/log.h"
 #include "cpu/guest.h"
-#include "input/input.h"
 #include "os/guest_call.h"
 #include "os/title_symbols.h"
 
@@ -64,7 +63,6 @@ bool pointer_icon(CPU& c) {
   const uint32_t o = c.r[3], camera = c.r[4], first = rd32(c, o + 0xC);
   if (!first || rd32(c, o + 0x94)) return false;
   const uint32_t icon = rd32(c, first + 4);
-  input::pointer_icon(icon);
   if (size != 1.0f && !crosshair && icon == kCrosshair) {
     static bool told = false;
     if (!told) log_write(LogLevel::Info, "icons: crosshair at %.0f %%", size * 100);

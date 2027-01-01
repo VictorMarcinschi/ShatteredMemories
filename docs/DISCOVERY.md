@@ -130,9 +130,16 @@ The circle's size comes from a table of widths and heights by icon (`IconSizes`,
 ## The field of view
 
 `CameraFov` (0x80117B50, American 0x80116E2C) answers the camera director with the tangent of half the angle from left to right, 0.8391 for
-the player's camera, which is 80 degrees. The director hands it to the main camera before the scene is culled, so a wider view
+the player's camera in the first street, which is 80 degrees, and 0.9163 (85) in places further on. The option widens both alike. The director hands it to the main camera before the scene is culled, so a wider view
 loses nothing at the sides, and before the pointer becomes a direction, so the light stays under the circle. A camera's
 class is at +0x2C; only the player's (`PlayerCameraClass`) is widened (`runtime/os/camera.cpp`).
+
+## Turning and tilting
+
+Once a picture the controls (`Controls`) are filled from the pointer: +0x28 and +0x2C are its place in the picture, where the light
+aims, +0xC is how fast Harry turns (1 is 135 degrees a second to the left) and +8 how far the view is tilted (1 is 35 degrees up, -1
+is 25 down; it gets there by itself, a third of the way left after 0.32 s). Harry's update (0x8005D29C) reads the last two at `TurnRead`
+and does not limit them to 1. Right Stick "Camera" leaves the pointer in the middle and adds to both (`runtime/input/game_fixes.cpp`).
 
 ## Snow
 

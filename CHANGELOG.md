@@ -5,7 +5,7 @@
 - New settings, all at the game's original until you change them (issue 12):
   - Field of View, 80 to 110 degrees, for the camera behind Harry.
   - Crosshair Size: the circle in the flashlight's light at 75, 50 or 35 %.
-  - Right Stick "Camera": the view turns while you push the stick and stands still when you let go.
+  - Right Stick "Camera": the stick turns Harry and the view, and the circle stays in the middle of the picture.
   - HDR, with its brightness and highlights, for screens with HDR switched on in Windows.
 
 ## 0.1.22

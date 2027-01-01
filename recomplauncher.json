@@ -418,7 +418,7 @@
     {
       "id": "fov",
       "label": "Field of View",
-      "help": "How much the camera behind Harry shows from left to right. Cutscenes and puzzles keep theirs.",
+      "help": "How much the camera behind Harry shows from left to right in the first streets; some places are a little wider. Cutscenes and puzzles keep theirs.",
       "group": "Display",
       "choices": [
         {
@@ -885,7 +885,7 @@
     {
       "id": "stick_aim",
       "label": "Right Stick",
-      "help": "Pointer: it stays where you leave it, like the Wii Remote. Camera: back to the middle when you let go, and the view stands still.",
+      "help": "Pointer: moves the circle, like the Wii Remote. Camera: turns Harry and the view, and the circle stays in the middle.",
       "group": "Controls",
       "choices": [
         {

@@ -41,9 +41,11 @@ bool pull_wanted(int side);
 int pull_side();  // any thread: that side while it is offered, and a moment longer; else 0
 bool dial_grabbed();  // guest threads: a dial or knob is in the hand
 bool phone_out();     // guest threads: the phone is in the hand
-// Guest threads, once a picture: the camera behind Harry is the one in use (os/camera.cpp); the pointer's icon (os/hide.cpp).
+// Guest threads, once a picture: the camera behind Harry is the one in use (os/camera.cpp).
 void player_view(bool on);
-void pointer_icon(uint32_t icon);
+// Guest threads, once a picture that Harry is steered: what the right stick adds to his turning (1: to the left at full speed)
+// and to the view's tilt (1: up). False: nothing.
+bool player_turns(float* yaw, float* tilt);
 void memento_shown();  // guest threads, once a picture while a memento is looked at: the mouse turns it
 
 // Guest thread: the game's hints for holding things name the stick too (hint_texts.cpp).

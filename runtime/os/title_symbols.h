@@ -16,7 +16,7 @@ extern const uint32_t DBInit, OSExceptionInit, __OSDispatchInterrupt, __OSInterr
 extern const uint32_t WPADChannelBlocks, WPADDecryptExtension, WPADExtAddTable, WPADExtXorTable;
 extern const uint32_t TitleIdLow, Region;  // Region as in SYSCONF's IPL / DVD region: 0 USA, 1 Europe (os/title.h)
 extern const uint32_t GXTokenCallback, GXPeRegs, RemoteSleepMinutes, RemoteSleepRead;
-extern const uint32_t PointerLoopEnd, PointerData, Controls, ThrowReadFirst, ThrowReadLast, ThrowReadCaught, PullRead, MotionObject;
+extern const uint32_t PointerLoopEnd, PointerData, Controls, ThrowReadFirst, ThrowReadLast, ThrowReadCaught, PullRead, TurnRead, MotionObject;
 extern const uint32_t UiObject, TextTable, CanvasClass, ButtonClass, TextClass, ButtonEnter, ButtonLeave, ButtonClick, CanvasGone1, CanvasGone2;
 extern const uint32_t SnowTest, SnowList, RasterExtension, ClockMinStep, GpuWaitSet, GpuWaitLeft, FrameTime;
 extern const uint32_t BorderPlaceRead, IconDraw, IconListRead, IconOpacityRead, IconSizeRead, IconSizes;

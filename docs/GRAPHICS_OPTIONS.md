@@ -10,7 +10,7 @@ the game's original, until you turn them on. HD textures do nothing until you ad
 | Texture Filtering | `SHSM_ANISO=4, 8, 16` | |
 | HD Textures ([HD_TEXTURES.md](HD_TEXTURES.md)) | `SHSM_HD_TEXTURES=1` | |
 | Sharper Scaling | `SHSM_SHARPEN=30` (1–100) | F4 switches it |
-| Field of View of the camera behind Harry, from left to right; the game has 80 | `SHSM_FOV=95` (60–120) | |
+| Field of View of the camera behind Harry, from left to right; the game has 80 in the first street and 85 in some places, which get wider alike | `SHSM_FOV=95` (60–120) | |
 | HDR (below) | `SHSM_HDR=1`, `SHSM_HDR_WHITE=200`, `SHSM_HDR_PEAK=600` | |
 | Crosshair Size in percent | `SHSM_CROSSHAIR_SIZE=50` (10–100) | |
 | Hide Crosshair: the circle in the flashlight's light | `SHSM_HIDE_CROSSHAIR=1` | |

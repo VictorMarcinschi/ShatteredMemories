@@ -56,6 +56,7 @@ ThrowReadFirst 0x8005E308
 ThrowReadLast 0x8005E384
 ThrowReadCaught 0x8005F458
 PullRead 0x8005FD50
+TurnRead 0x8005DA78
 MotionObject 0x8052AF00
 UiObject 0x8052BAD0
 TextTable 0x806B478C

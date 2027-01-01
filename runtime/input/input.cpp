@@ -106,7 +106,8 @@ bool g_invert_y = false;
 float g_ptr_x = 0.5f, g_ptr_y = 0.5f;  // the pointer, 0..1 of the picture
 bool g_stick_camera = false;           // SHSM_STICK_AIM=camera, see stick_looks
 bool g_ptr_by_stick = false;           // the right stick moved the pointer last, not the mouse
-uint64_t g_view_tick = 0, g_circle_tick = 0;
+uint64_t g_view_tick = 0, g_turn_tick = 0;
+std::atomic<float> g_turn_yaw{0}, g_turn_tilt{0};
 
 std::atomic<int> g_last_device{kDeviceKeyboard};
 const char* const kDeviceName[kDevices] = {"keyboard / mouse", "Xbox controller", "PlayStation controller"};
@@ -385,12 +386,16 @@ bool phone_out() {
 }
 void memento_shown() { g_memento_tick = g_ticks; }
 void player_view(bool on) { g_view_tick = on ? g_ticks : 0; }
-void pointer_icon(uint32_t icon) { g_circle_tick = icon == 0 ? g_ticks : 0; }
-// SHSM_STICK_AIM=camera: while Harry walks about and the pointer is the flashlight's circle, the right stick is where the
-// pointer is, not where it goes: let go, it is back in the middle and the view stands still. Menus, puzzles, the phone and
-// whatever the pointer has an icon for keep the pointer that stays where it is left.
+// SHSM_STICK_AIM=camera: while the player steers Harry, the right stick turns him and tilts the view, and the pointer stays
+// in the middle of the picture. Menus, puzzles and the phone keep the pointer that the stick moves.
 static bool stick_looks() {
-  return g_stick_camera && g_view_tick && g_ticks - g_view_tick < 15 && g_circle_tick && g_ticks - g_circle_tick < 15 && !phone_out();
+  return g_stick_camera && g_view_tick && g_ticks - g_view_tick < 15 && g_turn_tick && g_ticks - g_turn_tick < 15 && !phone_out();
+}
+bool player_turns(float* yaw, float* tilt) {
+  g_turn_tick = g_ticks;
+  *yaw = g_turn_yaw;
+  *tilt = g_turn_tilt;
+  return g_stick_camera && (*yaw != 0 || *tilt != 0);
 }
 uint32_t throw_wanted() {
   g_throw_tick = g_ticks;
@@ -409,6 +414,26 @@ bool pull_wanted(int side) {
   return true;
 }
 namespace {
+
+// What the right stick (x, y: -1..1) makes of the game's two values for looking about: how fast Harry turns (1: about 135
+// degrees a second to the left) and how far the view is tilted (1: 35 degrees up, -1: 25 down). The pointer's place gives at
+// most 1, but the game takes more, which makes up for the pointer: further up the light cannot follow. The view
+// goes to the tilt it is given by itself, in kLag seconds to within a third. Given ahead by what it lags, it moves as the
+// stick says and stands still when that is let go.
+void look(float x, float y, bool on, bool keep) {
+  constexpr float kDt = 0.01f, kLag = 0.32f, kFollow = 0.25f, kTiltSpeed = 80.0f, kUp = 45.0f, kDown = -45.0f;
+  static float sx = 0, sy = 0, tilt = 0;  // tilt: degrees
+  sx += ((on ? x : 0.0f) - sx) * kFollow;
+  sy += ((on ? y : 0.0f) - sy) * kFollow;
+  if (std::fabs(sx) < 0.002f) sx = 0;
+  if (std::fabs(sy) < 0.002f) sy = 0;
+  const float was = tilt;
+  if (on || keep) tilt = std::clamp(tilt + sy * kTiltSpeed * kDt, kDown, kUp);
+  else tilt = std::fabs(tilt) < 0.5f ? 0.0f : tilt * 0.95f;
+  const float ahead = std::clamp(tilt + (tilt - was) / kDt * kLag, kDown - 30.0f, kUp + 30.0f);
+  g_turn_yaw = -sx;
+  g_turn_tilt = ahead >= 0 ? ahead / 35.0f : ahead / 25.0f;
+}
 
 // Tipping the remote's nose up (+) or down while a memento is looked at; back to level afterwards.
 float tip_pose(float by, bool hold) {
@@ -737,10 +762,12 @@ void input_poll(RemoteState& st) {
     auto curve = [](float v) { return v * (0.35f + 0.65f * std::fabs(v)); };
     if (rx || ry) g_ptr_by_stick = true;
     else if (dx || dy) g_ptr_by_stick = false;
-    if (g_ptr_by_stick && !pointer_held && stick_looks()) {
-      constexpr float kFollow = 0.16f;  // of the way per poll: there in about a tenth of a second
-      g_ptr_x += (0.5f + 0.5f * std::clamp(curve(rx) * g_stick_sens, -1.0f, 1.0f) - g_ptr_x) * kFollow;
-      g_ptr_y += (0.5f - 0.5f * std::clamp(curve(ry) * g_stick_sens, -1.0f, 1.0f) * inv - g_ptr_y) * kFollow;
+    const bool looks = g_ptr_by_stick && stick_looks(), aims = looks && !pointer_held;
+    auto push = [&](float v) { return std::clamp(curve(v) * g_stick_sens, -2.0f, 2.0f); };
+    look(push(rx), push(ry) * inv, aims, looks);
+    if (aims) {
+      g_ptr_x += (0.5f - g_ptr_x) * 0.16f;  // from where it was, in about a tenth of a second
+      g_ptr_y += (0.5f - g_ptr_y) * 0.16f;
     } else {
       g_ptr_x += curve(rx) * 0.011f * g_stick_sens;
       g_ptr_y -= curve(ry) * 0.016f * g_stick_sens * inv;

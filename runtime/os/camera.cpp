@@ -5,7 +5,7 @@
 // direction. The director keeps its cameras at +0xC0, the number of the one in use at +8; another one may sit on top of them
 // (+0x2A0). While it goes from one camera to the next (+0x20), +0x1C runs from 0 to 1. A camera's class is at +0x2C.
 //
-// The game has 80 degrees; where it shows less, as when zooming in, it keeps its share of the new angle's width.
+// The game has 80 degrees in the first street and 85 in places further on; those, and zooming in, are widened in proportion.
 // Only the camera behind Harry is widened. Cutscenes, puzzles and looking closer keep the picture they were made for.
 #include <algorithm>
 #include <bit>
