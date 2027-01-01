@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+- No more crash after two to three hours of play in one go ("out of EFB copy descriptor sets" in the log). The game also no
+  longer takes up more and more video memory from place to place.
+
 ## 0.1.22
 
 - No more bright line at the right and bottom edge of the picture, which showed in dark places.
