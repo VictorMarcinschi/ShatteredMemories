@@ -19,7 +19,8 @@ extern const uint32_t GXTokenCallback, GXPeRegs, RemoteSleepMinutes, RemoteSleep
 extern const uint32_t PointerLoopEnd, PointerData, Controls, ThrowReadFirst, ThrowReadLast, ThrowReadCaught, PullRead, MotionObject;
 extern const uint32_t UiObject, TextTable, CanvasClass, ButtonClass, TextClass, ButtonEnter, ButtonLeave, ButtonClick, CanvasGone1, CanvasGone2;
 extern const uint32_t SnowTest, SnowList, RasterExtension, ClockMinStep, GpuWaitSet, GpuWaitLeft, FrameTime;
-extern const uint32_t BorderPlaceRead, IconDraw, IconListRead, IconOpacityRead;
+extern const uint32_t BorderPlaceRead, IconDraw, IconListRead, IconOpacityRead, IconSizeRead, IconSizes;
+extern const uint32_t CameraFov, PlayerCameraClass;
 extern const uint32_t UiPage, UiPhoneMode, CutsceneClock, CutsceneSoundHeld;  // offsets
 
 // The low half of a load relative to r13, as the compiler writes the address of a small variable.

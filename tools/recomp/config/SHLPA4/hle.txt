@@ -39,3 +39,5 @@
 # Tests: a new game starts at another place, all mementos in the box (runtime/os/start_point.cpp).
 0x80030DE8 start_point wrap
 0x80168578 memento_collected wrap
+# The field of view, and which camera is on (runtime/os/camera.cpp).
+0x80117B50 camera_fov after

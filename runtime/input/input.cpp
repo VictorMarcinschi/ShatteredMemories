@@ -104,6 +104,9 @@ bool g_mouselook = false;
 float g_mouse_sens = 1.0f, g_stick_sens = 1.0f;
 bool g_invert_y = false;
 float g_ptr_x = 0.5f, g_ptr_y = 0.5f;  // the pointer, 0..1 of the picture
+bool g_stick_camera = false;           // SHSM_STICK_AIM=camera, see stick_looks
+bool g_ptr_by_stick = false;           // the right stick moved the pointer last, not the mouse
+uint64_t g_view_tick = 0, g_circle_tick = 0;
 
 std::atomic<int> g_last_device{kDeviceKeyboard};
 const char* const kDeviceName[kDevices] = {"keyboard / mouse", "Xbox controller", "PlayStation controller"};
@@ -381,6 +384,14 @@ bool phone_out() {
   return is_object(ui) && word_at(ui + sym::UiPhoneMode) != 0;
 }
 void memento_shown() { g_memento_tick = g_ticks; }
+void player_view(bool on) { g_view_tick = on ? g_ticks : 0; }
+void pointer_icon(uint32_t icon) { g_circle_tick = icon == 0 ? g_ticks : 0; }
+// SHSM_STICK_AIM=camera: while Harry walks about and the pointer is the flashlight's circle, the right stick is where the
+// pointer is, not where it goes: let go, it is back in the middle and the view stands still. Menus, puzzles, the phone and
+// whatever the pointer has an icon for keep the pointer that stays where it is left.
+static bool stick_looks() {
+  return g_stick_camera && g_view_tick && g_ticks - g_view_tick < 15 && g_circle_tick && g_ticks - g_circle_tick < 15 && !phone_out();
+}
 uint32_t throw_wanted() {
   g_throw_tick = g_ticks;
   return g_throw_ways;
@@ -468,6 +479,7 @@ void input_init(bool devices) {
   };
   num("SHSM_MOUSE_SENS", g_mouse_sens);
   num("SHSM_STICK_SENS", g_stick_sens);
+  if (const char* e = std::getenv("SHSM_STICK_AIM")) g_stick_camera = !std::strcmp(e, "camera");
   if (const char* e = std::getenv("SHSM_INVERT_Y")) g_invert_y = *e == '1';
   binding(0);  // reads the overrides, logs them
   controls_set_device_probe(&last_device);
@@ -708,6 +720,7 @@ void input_poll(RemoteState& st) {
     rx = ry = 0;
   }
 
+  const bool pointer_held = (b & (kA | kB)) == (kA | kB);  // the pinch: what is held follows the pointer
   // The pointer: the mouse moves it (raw motion while captured, the cursor's position otherwise), so does the
   // controller's right stick, and the left one while something is held. It stays where it was left, as a hand holding the remote would.
   {
@@ -722,8 +735,16 @@ void input_poll(RemoteState& st) {
     g_ptr_x += dx * kPerCount * g_mouse_sens;
     g_ptr_y += dy * kPerCount * g_mouse_sens * (16.0f / 9.0f) * inv;
     auto curve = [](float v) { return v * (0.35f + 0.65f * std::fabs(v)); };
-    g_ptr_x += curve(rx) * 0.011f * g_stick_sens;
-    g_ptr_y -= curve(ry) * 0.016f * g_stick_sens * inv;
+    if (rx || ry) g_ptr_by_stick = true;
+    else if (dx || dy) g_ptr_by_stick = false;
+    if (g_ptr_by_stick && !pointer_held && stick_looks()) {
+      constexpr float kFollow = 0.16f;  // of the way per poll: there in about a tenth of a second
+      g_ptr_x += (0.5f + 0.5f * std::clamp(curve(rx) * g_stick_sens, -1.0f, 1.0f) - g_ptr_x) * kFollow;
+      g_ptr_y += (0.5f - 0.5f * std::clamp(curve(ry) * g_stick_sens, -1.0f, 1.0f) * inv - g_ptr_y) * kFollow;
+    } else {
+      g_ptr_x += curve(rx) * 0.011f * g_stick_sens;
+      g_ptr_y -= curve(ry) * 0.016f * g_stick_sens * inv;
+    }
     g_ptr_x = std::clamp(g_ptr_x, 0.0f, 1.0f);
     g_ptr_y = std::clamp(g_ptr_y, 0.0f, 1.0f);
   }

@@ -24,6 +24,11 @@
 - The same three in a window, seven minutes of play on the American disc: also the eye where the game shows it itself. 60 pictures
   a second on a 240 Hz screen, none out of order.
 - The line beside the black bars: gone in five recorded frames at 6x, nothing else in them changed.
+- Field of View at 95 (both discs) and 110 degrees (European) in the first street, 110 in Lisa's flat; the first therapy scene keeps its
+  own view. Crosshair Size at 50 % and Right Stick "Camera" in the first street on both discs; with that the pause menu's pointer
+  and the phone are as before (European). Without a window.
+- HDR: the pass itself, on the graphics card against the arithmetic (`--selftest hdr`), and a minute on an HDR screen, in a window
+  and at 4K (European disc): the picture looks good, 60 pictures a second.
 - Set-up from a disc image and from an extracted folder, through the program and as RecompLauncher calls it.
 - Set-up from an ISO and an RVZ without Dolphin in reach; its disc tool downloaded from dolphin-emu.org, through RecompLauncher.
 - Set-up with the compiler downloaded from Microsoft, on a PC whose Visual Studio and Vulkan SDK were left unused: the game
@@ -35,6 +40,9 @@
 
 ## Not checked yet
 
+- HDR on other screens and graphics cards, over a long session, and switching it in Windows while the game runs.
+- Right Stick "Camera" with a controller in the hand, together with the mouse, in puzzles and in chases.
+- Field of View in chases and when the camera goes over to a cutscene or puzzle and back.
 - Hide Black Bars in later cutscenes: what the bars covered there.
 - The line at the right and bottom edge (issue 7) is gone in recorded frames and in two places of the running game, without a window;
   not yet confirmed by the player who saw it.

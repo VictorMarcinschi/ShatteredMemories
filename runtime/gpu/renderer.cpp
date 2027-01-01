@@ -37,6 +37,7 @@
 #include "core/png.h"
 #include "gpu/auto_scale.h"
 #include "gpu/gpu_thread.h"
+#include "gpu/hdr.h"
 #include "gpu/hd_textures.h"
 #include "gpu/prompts.h"
 #include "gpu/texture_decode.h"
@@ -4510,12 +4511,14 @@ bool renderer_init(std::string* err) {
     vkEnumerateInstanceExtensionProperties(nullptr, &ne, nullptr);
     std::vector<VkExtensionProperties> ep(ne);
     vkEnumerateInstanceExtensionProperties(nullptr, &ne, ep.data());
-    bool surf = false, win = false;
+    bool surf = false, win = false, space = false;
     for (auto& e : ep) {
       surf |= std::strcmp(e.extensionName, VK_KHR_SURFACE_EXTENSION_NAME) == 0;
       win |= std::strcmp(e.extensionName, "VK_KHR_win32_surface") == 0;
+      space |= std::strcmp(e.extensionName, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME) == 0;
     }
     if (surf && win) iexts = {VK_KHR_SURFACE_EXTENSION_NAME, "VK_KHR_win32_surface"};
+    if (surf && win && space && hdr_wanted()) iexts.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
   }
   ici.enabledExtensionCount = uint32_t(iexts.size());
   ici.ppEnabledExtensionNames = iexts.data();

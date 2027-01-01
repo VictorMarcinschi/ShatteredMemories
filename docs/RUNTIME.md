@@ -48,4 +48,4 @@ Environment variables. `SHSM_PC_DEFAULTS=0` leaves out the PC's defaults and the
 | `SHSM_MERGE=0`, `SHSM_NEAR_RINGS=0`, `SHSM_COPY_PATCH=0`, `SHSM_SKIP_TOKENS=0` | switch off a saving ([PERFORMANCE.md](PERFORMANCE.md)) |
 | `SHSM_VK_VALIDATION=1` | Vulkan's own checks |
 
-`shsm_game.exe --selftest speaker | input | controls | settings | prompts | threads | display | presenter | resolution` tests one part and quits.
+`shsm_game.exe --selftest speaker | input | controls | settings | prompts | threads | display | presenter | resolution | hdr` tests one part and quits.

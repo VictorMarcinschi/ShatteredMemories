@@ -124,6 +124,16 @@ mirrors, such as the female toilet's, are plain pictures of glass in the game's 
 
 `runtime/os/hide.cpp` uses both.
 
+The circle's size comes from a table of widths and heights by icon (`IconSizes`, 32 x 32 for the circle), which
+`IconDraw` reads. Crosshair Size changes the circle's entry for the length of that call (`runtime/os/hide.cpp`).
+
+## The field of view
+
+`CameraFov` (0x80117B50, American 0x80116E2C) answers the camera director with the tangent of half the angle from left to right, 0.8391 for
+the player's camera, which is 80 degrees. The director hands it to the main camera before the scene is culled, so a wider view
+loses nothing at the sides, and before the pointer becomes a direction, so the light stays under the circle. A camera's
+class is at +0x2C; only the player's (`PlayerCameraClass`) is widened (`runtime/os/camera.cpp`).
+
 ## Snow
 
 10,000 flakes around the camera (update 0x8008D0EC, 16 bytes each). To hide those under roofs the game draws the

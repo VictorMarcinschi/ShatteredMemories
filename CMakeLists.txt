@@ -91,11 +91,11 @@ shsm_shader(SHSM_SHADER_HEADERS gx_uber_m_frag ${gx}.frag 1.3 DEFINES -DSHSM_GBU
 shsm_shader(SHSM_SHADER_HEADERS efb_decode_p_comp runtime/gpu/shaders/efb_decode.comp 1.3 DEFINES -DSHSM_PAL)
 foreach(name efb_encode efb_decode efb_tile efb_untile efb_down efb_down_z efb_copy_hi efb_down_lin efb_encode_z
              rt_ao_trace rt_ao_blur rt_ao_apply rt_refl_trace rt_refl_blur post_scale post_sharpen
-             smaa_edges smaa_weights smaa_blend overlay_blend)
+             smaa_edges smaa_weights smaa_blend overlay_blend hdr_out)
   shsm_shader(SHSM_SHADER_HEADERS ${name}_comp runtime/gpu/shaders/${name}.comp 1.3 DEPENDS runtime/gpu/shaders/rt_surface.glsl)
 endforeach()
 add_custom_target(shsm_shaders DEPENDS ${SHSM_SHADER_HEADERS})
-set(SHSM_GPU_SOURCES runtime/gpu/renderer.cpp runtime/gpu/gpu_thread.cpp runtime/gpu/materials.cpp runtime/gpu/rt.cpp runtime/gpu/post.cpp runtime/gpu/swapchain.cpp runtime/gpu/vertex_loader.cpp runtime/gpu/texture_decode.cpp runtime/gpu/texture_pool.cpp)
+set(SHSM_GPU_SOURCES runtime/gpu/renderer.cpp runtime/gpu/gpu_thread.cpp runtime/gpu/materials.cpp runtime/gpu/rt.cpp runtime/gpu/post.cpp runtime/gpu/swapchain.cpp runtime/gpu/hdr.cpp runtime/gpu/vertex_loader.cpp runtime/gpu/texture_decode.cpp runtime/gpu/texture_pool.cpp)
 list(APPEND SHSM_GPU_SOURCES runtime/gpu/auto_scale.cpp)  # Match Display on a slow card (gpu/auto_scale.h)
 list(APPEND SHSM_GPU_SOURCES runtime/gpu/prompts.cpp)  # PC button prompts (gpu/prompts.h)
 list(APPEND SHSM_GPU_SOURCES runtime/gpu/hd_textures.cpp)  # the player's own HD texture pack (gpu/hd_textures.h)
@@ -158,6 +158,7 @@ add_library(shsm_runtime STATIC
   runtime/input/wiimote.cpp
   runtime/input/game_fixes.cpp
   runtime/os/snow.cpp
+  runtime/os/camera.cpp
   runtime/os/hide.cpp
   runtime/os/start_point.cpp
   runtime/os/cutscene.cpp
