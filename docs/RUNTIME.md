@@ -46,6 +46,8 @@ Environment variables. `SHSM_PC_DEFAULTS=0` leaves out the PC's defaults and the
 | `SHSM_GPU=name` | the graphics card whose name contains this, to measure on another one |
 | `SHSM_SPEC_VERTEX=0` | the general vertex shader in specialised pipelines |
 | `SHSM_MERGE=0`, `SHSM_NEAR_RINGS=0`, `SHSM_COPY_PATCH=0`, `SHSM_SKIP_TOKENS=0` | switch off a saving ([PERFORMANCE.md](PERFORMANCE.md)) |
+| `SHSM_TEX_EVICT=0`, `SHSM_TEX_IDLE=<pictures>` | tests: textures and screen copies stay for the whole run; or go after this long without a use (300) |
+| `SHSM_COPY_TEX=<n>` | tests: screen copies kept before the longest idle go (512) |
 | `SHSM_VK_VALIDATION=1` | Vulkan's own checks |
 
 `shsm_game.exe --selftest speaker | input | controls | settings | prompts | threads | display | presenter | resolution | hdr` tests one part and quits.

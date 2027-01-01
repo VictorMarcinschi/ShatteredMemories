@@ -1,6 +1,6 @@
 # Status
 
-30 December 2026, version 0.1.22.
+1 January 2027, version 0.1.23.
 
 ## Checked
 
@@ -29,6 +29,8 @@
   pause menu's pointer is as before (European). Without a window; Right Stick "Camera" also in one, tried with an Xbox controller.
 - HDR: the pass itself, on the graphics card against the arithmetic (`--selftest hdr`), and a minute on an HDR screen, in a window
   and at 4K (European disc): the picture looks good, 60 pictures a second.
+- Screen copies given up when idle (issues 7 and 10), without a window: in the first building yard 20 kept and 47 given up where
+  40 stayed before; with every idle one given up after two pictures, 17,000 in seven minutes, no Vulkan error and the same picture.
 - Set-up from a disc image and from an extracted folder, through the program and as RecompLauncher calls it.
 - Set-up from an ISO and an RVZ without Dolphin in reach; its disc tool downloaded from dolphin-emu.org, through RecompLauncher.
 - Set-up with the compiler downloaded from Microsoft, on a PC whose Visual Studio and Vulkan SDK were left unused: the game
@@ -57,6 +59,7 @@
 - The direction of dials.
 - Controllers in the hand (buttons, vibration), and the sound by ear.
 - The phone's sounds through the PC's speakers.
+- Three hours of play in one go since the fix for issues 7 and 10. The crash itself was not reproduced, only its cause.
 - HD textures beyond those places, and over a long session.
 - The gain of overlapped pictures (0.1.18) on a slower graphics card, such as the Radeon RX 580 it is meant for.
 - The faster shaders on a separate slow card, such as the Radeon RX 550 (measured on a processor's built-in Radeon only).

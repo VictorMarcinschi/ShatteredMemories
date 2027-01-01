@@ -8,6 +8,13 @@
   - Right Stick "Camera": the stick turns Harry and the view, and the circle stays in the middle of the picture.
   - HDR, with its brightness and highlights, for screens with HDR switched on in Windows.
 
+## 0.1.23
+
+- No more crash after two to three hours of play in one go ("out of EFB copy descriptor sets" in the log). The game also no
+  longer takes up more and more video memory from place to place.
+- The set-up no longer stops near its end ("RC1107" in `setup.log`) on PCs where another program has installed its own CMake: it uses
+  the one of Visual Studio.
+
 ## 0.1.22
 
 - No more bright line at the right and bottom edge of the picture, which showed in dark places.
