@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.1.25
 
 - The set-up no longer uses a Visual Studio whose Clang is older than version 22, such as Visual Studio 2022's: a game built with
   one crashed right at the start ("exit code 3", issue 9). It downloads the tested compiler instead.
