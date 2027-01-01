@@ -42,6 +42,10 @@ the right stick moves and that stays where it is left. A shake, a swing or a tur
 hand would make. "Grab" presses A and B together, which is the game's own pinch. Nodding for yes is moving the pointer
 up and down, shaking the head is moving it from side to side.
 
+With the setting Right Stick at "Camera" (`SHSM_STICK_AIM=camera`) the right stick turns Harry and tilts the view, up to 45 degrees up and
+down, and the circle and the light stay in the middle of the picture. Let go, and the view stands still where it is. Moving the mouse
+brings the free pointer back. In menus and puzzles, with the phone and while something is held, the stick moves the pointer as usual.
+
 A dial is held with "grab" (both mouse buttons do the same). While it is held, or while a memento is shown, the mouse and
 the sticks turn the remote and the pointer rests.
 

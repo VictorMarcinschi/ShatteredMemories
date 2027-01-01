@@ -56,6 +56,7 @@ ThrowReadFirst 0x8005E388
 ThrowReadLast 0x8005E404
 ThrowReadCaught 0x8005F4D8
 PullRead 0x8005FDD0
+TurnRead 0x8005DAF8
 MotionObject 0x80529160
 UiObject 0x80529D20
 TextTable 0x806B29EC
@@ -78,6 +79,10 @@ BorderPlaceRead 0x800A8A34
 IconDraw 0x800D2834
 IconListRead 0x800D28D0
 IconOpacityRead 0x800D2D1C
+IconSizeRead 0x800D29F0
+IconSizes 0x803D8A80
+CameraFov 0x80116E2C
+PlayerCameraClass 0x803F58C8
 # Places in the objects of the interface and the cutscenes, which are laid out differently on the two discs.
 UiPage 0x15B4
 UiPhoneMode 0x6A4

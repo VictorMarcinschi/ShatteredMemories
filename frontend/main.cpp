@@ -760,7 +760,8 @@ int previews(App& app, const std::string& dir) {
   shot("home");
   app.go(Page::Settings);
   shot("settings");
-  app.sel = 9, app.pad_used = true;
+  app.pad_used = true;
+  while (app.sel + 1 < int(st::table().size()) && !st::table()[size_t(app.sel)].choices.empty()) ++app.sel;
   shot("settings_slider_xbox");
   app.go(Page::Controls);
   shot("controls_xbox");

@@ -24,6 +24,11 @@
 - The same three in a window, seven minutes of play on the American disc: also the eye where the game shows it itself. 60 pictures
   a second on a 240 Hz screen, none out of order.
 - The line beside the black bars: gone in five recorded frames at 6x, nothing else in them changed.
+- Field of View at 95 (both discs) and 110 degrees (European) in the first street, 110 in Lisa's flat; the first therapy scene keeps its
+  own view. Crosshair Size at 50 % and Right Stick "Camera" in the first street on both discs; with that the phone works, and the
+  pause menu's pointer is as before (European). Without a window; Right Stick "Camera" also in one, tried with an Xbox controller.
+- HDR: the pass itself, on the graphics card against the arithmetic (`--selftest hdr`), and a minute on an HDR screen, in a window
+  and at 4K (European disc): the picture looks good, 60 pictures a second.
 - Screen copies given up when idle (issues 7 and 10), without a window: in the first building yard 20 kept and 47 given up where
   40 stayed before; with every idle one given up after two pictures, 17,000 in seven minutes, no Vulkan error and the same picture.
 - Set-up from a disc image and from an extracted folder, through the program and as RecompLauncher calls it.
@@ -37,6 +42,9 @@
 
 ## Not checked yet
 
+- HDR on other screens and graphics cards, over a long session, and switching it in Windows while the game runs.
+- Right Stick "Camera" together with the mouse, while something is held, in puzzles and in chases.
+- Field of View in chases and when the camera goes over to a cutscene or puzzle and back.
 - Hide Black Bars in later cutscenes: what the bars covered there.
 - The line at the right and bottom edge (issue 7) is gone in recorded frames and in two places of the running game, without a window;
   not yet confirmed by the player who saw it.

@@ -12,6 +12,8 @@
 // GDI). SHSM_PRESENT_AT_COPY=1 (opt-in): while VI shows pictures the GPU made, each copy is shown
 // when it is published instead of at the next retrace; at retraces two copies in one interval
 // cost one of them (docs/PERFORMANCE.md "Frames that never reach the screen").
+// SHSM_HDR=1 (opt-in, gpu/hdr.h): while Windows shows HDR on the window's monitor, the swapchain is HDR10 and the finished
+// picture goes through one more pass; otherwise it is the usual one.
 // Present mode: mailbox (no tearing, no blocking; the game's own limiter paces), FIFO when
 // the driver has no mailbox.
 #include <windows.h>
@@ -26,6 +28,7 @@
 #include <vector>
 
 #include "core/log.h"
+#include "gpu/hdr.h"
 #include "gpu/post.h"
 #include "gpu/present_slots.h"
 #include "gpu/renderer.h"
@@ -57,7 +60,11 @@ struct Presenter {
   HWND hwnd = nullptr;
   VkSurfaceKHR surf = VK_NULL_HANDLE;
   VkSwapchainKHR sc = VK_NULL_HANDLE;
-  VkFormat fmt = VK_FORMAT_B8G8R8A8_UNORM;
+  VkFormat fmt = VK_FORMAT_B8G8R8A8_UNORM, sdr_fmt = VK_FORMAT_B8G8R8A8_UNORM;
+  VkColorSpaceKHR space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+  bool hdr = false;  // the swapchain is HDR10
+  ULONGLONG hdr_asked = 0;
+  HdrOut hdr_out;
   VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
   VkExtent2D ext{};
   std::vector<VkImage> images;
@@ -202,7 +209,39 @@ void destroy_swapchain() {
   p.images.clear();
 }
 
+// HDR as Windows has it now on the window's monitor. Asked when the swapchain is made and every two seconds.
+void choose_format() {
+  const bool monitor = hdr_wanted() && hdr_monitor(p.hwnd);
+  VkFormat fmt = VK_FORMAT_UNDEFINED;
+  if (monitor) {
+    uint32_t n = 0;
+    vkGetPhysicalDeviceSurfaceFormatsKHR(g_core.phys, p.surf, &n, nullptr);
+    std::vector<VkSurfaceFormatKHR> fm(n);
+    vkGetPhysicalDeviceSurfaceFormatsKHR(g_core.phys, p.surf, &n, fm.data());
+    for (auto& f : fm)
+      if (f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT &&
+          (f.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || f.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32)) {
+        fmt = f.format;
+        break;
+      }
+  }
+  const bool hdr = fmt != VK_FORMAT_UNDEFINED;
+  static bool said = false;
+  if (hdr_wanted() && (!said || hdr != p.hdr))
+    log_write(LogLevel::Info, "presenter: HDR %s", hdr ? "on" : monitor ? "off: the graphics driver offers no HDR10 for this window"
+                                                                : "off: Windows does not show HDR on this monitor");
+  said = true;
+  if (hdr != p.hdr) p.resized = true;  // another swapchain
+  p.hdr = hdr;
+  p.fmt = hdr ? fmt : p.sdr_fmt;
+  p.space = hdr ? VK_COLOR_SPACE_HDR10_ST2084_EXT : VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+}
+
 bool make_swapchain() {
+  if (hdr_wanted() && (p.resized.load() || GetTickCount64() - p.hdr_asked >= 2000)) {
+    p.hdr_asked = GetTickCount64();
+    choose_format();
+  }
   RECT rc;
   GetClientRect(p.hwnd, &rc);
   if (rc.right <= 0 || rc.bottom <= 0) return false;  // minimised
@@ -219,7 +258,7 @@ bool make_swapchain() {
   ci.minImageCount = std::max(caps.minImageCount, 3u);
   if (caps.maxImageCount) ci.minImageCount = std::min(ci.minImageCount, caps.maxImageCount);
   ci.imageFormat = p.fmt;
-  ci.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+  ci.imageColorSpace = p.space;
   ci.imageExtent = e;
   ci.imageArrayLayers = 1;
   ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -240,8 +279,9 @@ bool make_swapchain() {
   VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
   for (auto& s : p.done) PCHECK(vkCreateSemaphore(g_core.dev, &sci, nullptr, &s));
   p.ext = e;
-  log_write(LogLevel::Info, "presenter: swapchain %ux%u, %u images, %s", e.width, e.height, n,
-            p.mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : "FIFO");
+  if (p.hdr) p.hdr_out.size(e.width, e.height);
+  log_write(LogLevel::Info, "presenter: swapchain %ux%u, %u images, %s%s", e.width, e.height, n,
+            p.mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : "FIFO", p.hdr ? ", HDR10" : "");
   return true;
 }
 
@@ -278,7 +318,9 @@ void present(const Slot& src, bool cpu) {
   di.memoryBarrierCount = 1;
   di.pMemoryBarriers = &mb;
   vkCmdPipelineBarrier2(p.cmd, &di);
-  VkImage dst = p.images[idx];
+  const VkImage dst = p.hdr ? p.hdr_out.canvas() : p.images[idx];  // where the picture is put together
+  const VkFormat fmt = p.hdr ? HdrOut::kCanvas : p.fmt;
+  const bool readable = p.hdr || p.readable;
   img_barrier(dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
               VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
   // Only the lines VI shows. The game copies 640 x 480 to the XFB but VI shows 448 lines of it (224 per
@@ -316,9 +358,19 @@ void present(const Slot& src, bool cpu) {
     vkCmdBlitImage(p.cmd, src.img, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b,
                    VK_FILTER_LINEAR);
   }
-  controls_record(p.cmd, dst, p.fmt, (W - dw) / 2, (H - dh) / 2, dw, dh, p.readable);  // F2 (input/controls_overlay.h)
-  notice_record(p.cmd, dst, p.fmt, (W - dw) / 2, (H - dh) / 2, dw, dh);  // "Saved" etc. (core/notice.h)
-  img_barrier(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+  controls_record(p.cmd, dst, fmt, (W - dw) / 2, (H - dh) / 2, dw, dh, readable);  // F2 (input/controls_overlay.h)
+  notice_record(p.cmd, dst, fmt, (W - dw) / 2, (H - dh) / 2, dw, dh);  // "Saved" etc. (core/notice.h)
+  if (p.hdr) {
+    p.hdr_out.record(p.cmd);
+    img_barrier(p.images[idx], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
+                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkImageBlit whole{};
+    whole.srcSubresource = whole.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    whole.srcOffsets[1] = whole.dstOffsets[1] = {W, H, 1};
+    vkCmdBlitImage(p.cmd, p.hdr_out.out(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, p.images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                   &whole, VK_FILTER_NEAREST);
+  }
+  img_barrier(p.images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
               VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_NONE, 0);
   PCHECK(submit_wait(p.acq, p.done[idx]));
   VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -415,7 +467,7 @@ void present_thread() {
 bool presenter_wanted() {
   const char* e = std::getenv("SHSM_PRESENT");
   if (e && std::strcmp(e, "gdi") == 0) return false;
-  return g_core.swapchain && (renderer_scale() > 1 || (e && std::strcmp(e, "vulkan") == 0));
+  return g_core.swapchain && (renderer_scale() > 1 || hdr_wanted() || (e && std::strcmp(e, "vulkan") == 0));
 }
 
 bool presenter_attach(void* hwnd) {
@@ -441,10 +493,12 @@ bool presenter_attach(void* hwnd) {
   vkGetPhysicalDeviceSurfaceFormatsKHR(g_core.phys, p.surf, &n, fm.data());
   p.fmt = fm.empty() ? VK_FORMAT_B8G8R8A8_UNORM : fm[0].format;
   for (auto& f : fm)
-    if (f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM) {
+    if (f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR &&
+        (f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM)) {
       p.fmt = f.format;
       break;
     }
+  p.sdr_fmt = p.fmt;
   vkGetPhysicalDeviceSurfacePresentModesKHR(g_core.phys, p.surf, &n, nullptr);
   std::vector<VkPresentModeKHR> pm(n);
   vkGetPhysicalDeviceSurfacePresentModesKHR(g_core.phys, p.surf, &n, pm.data());

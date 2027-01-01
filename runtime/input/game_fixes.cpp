@@ -6,6 +6,7 @@
 // two samples come at once, the slots after it still get fresh ones, and nothing shows. Above 100 pictures only
 // one comes at a time: slot 1 is never filled again, slots 2 to 15 are copies of it, and the pointer moves an
 // eighth of the way. Here the slot gets the sample it should have had.
+#include <bit>
 #include <cstdint>
 #include <cstring>
 
@@ -56,7 +57,26 @@ void memento_shown(CPU&, uint32_t, uint32_t, uint32_t) { input::memento_shown();
 //
 // An obstacle to pull down behind him is chosen by 0x8005ADB8 (+0x1464, the way to swing at +0x1468: 1 left, 2 right, away from
 // the side it stands on). The flag at +0x88 pulls it (0x8017E660).
+//
+// With the setting Right Stick at "Camera" the stick turns Harry and tilts the view: both are added to what the pointer's place
+// gave, which is nothing in the middle. The turn is at +0xC of the controls, the tilt at +8.
+namespace {
+void player_looks(CPU& c) {
+  static const bool on = [&] {
+    const bool same = rd32(c, sym::TurnRead) == 0xC063000C && rd32(c, sym::TurnRead + 0x10) == 0xC0630008;
+    if (!same) log_write(LogLevel::Error, "looking about: 0x%08X is not the code this option is for: off", sym::TurnRead);
+    return same;
+  }();
+  float yaw, tilt;
+  if (!on || !input::player_turns(&yaw, &tilt)) return;
+  auto add = [&](uint32_t a, float v) { wr32(c, a, std::bit_cast<uint32_t>(std::bit_cast<float>(rd32(c, a)) + v)); };
+  add(sym::Controls + 0xC, yaw);
+  add(sym::Controls + 8, tilt);
+}
+}  // namespace
+
 bool throw_input(CPU& c) {
+  player_looks(c);
   const uint32_t kFlags = sym::Controls + 0x70u;
   static const bool on = [&] {
     const bool same = rd32(c, sym::ThrowReadFirst) == 0x886E0070 && rd32(c, sym::ThrowReadLast) == 0x880E0073;  // reads the first and last flag
