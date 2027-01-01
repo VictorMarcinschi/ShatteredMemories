@@ -1,6 +1,6 @@
 # Status
 
-1 January 2027, version 0.1.23.
+1 January 2027, version 0.1.24.
 
 ## Checked
 

@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.1.24
 
 - New settings, all at the game's original until you change them (issue 12):
   - Field of View, 80 to 110 degrees, for the camera behind Harry.
