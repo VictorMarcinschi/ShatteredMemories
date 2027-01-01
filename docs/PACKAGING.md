@@ -3,7 +3,7 @@
 A release is a zip: `ShatteredMemories.exe`, `recomplauncher.json`, the source, the compiled shaders
 (`prebuilt\shaders`), and `tools\setup.ps1`. It holds nothing from the game. The set-up makes the game on the player's PC:
 
-1. looks for Visual Studio (or its Build Tools) with C++, clang and CMake; without it, downloads the compiler (below);
+1. looks for Visual Studio (or its Build Tools) with C++, clang 22 or newer and CMake; without it, downloads the compiler (below);
 2. extracts the disc image with Dolphin's tool (below), checks every file against the list of that disc, `tools/recomp/config/<disc>/extract_sha1.txt` (hashes only), and
    keeps it in `gamedata\extracted\DATA`;
 3. builds the recompiler and translates `main.dol` to C++ in `generated\`;
@@ -22,6 +22,9 @@ the project's own icon too if the one from the disc cannot be made. `package.ps1
 set-up again skips what is done; with the same version it prints `progress 1 Already built`. An update builds
 again from the kept files, without the disc.
 
+Ninja goes by the dates of the files, and those in a zip do not tell what is new on the player's PC. `gamedata\sources.txt`
+holds the SHA-256 of every source file of the last set-up: the set-up dates those that changed, and any dated in the future, now.
+
 ## The disc image
 
 Dolphin's `DolphinTool.exe` reads it: the one of this PC (in the PATH, in Program Files, or named by the `DOLPHIN_TOOL`
@@ -36,7 +39,7 @@ set-up stops and says so. Any other disc is refused before anything is downloade
 
 ## The compiler
 
-A PC without Visual Studio gets the compiler in `buildtools\`, in the game's folder: clang-cl, lld, CMake, Ninja, the C++
+A PC without Visual Studio, or with a clang older than 22 in it (Visual Studio 2022 has 19), gets the compiler in `buildtools\`, in the game's folder: clang-cl, lld, CMake, Ninja, the C++
 library and the Windows SDK, 130 MB to download and about 500 MB on the drive. Nothing is installed in Windows, no
 administrator rights are needed, and later updates use it again.
 
