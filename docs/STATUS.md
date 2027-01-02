@@ -1,6 +1,6 @@
 # Status
 
-1 January 2027, version 0.1.25.
+2 January 2027, version 0.1.26.
 
 ## Checked
 
@@ -37,6 +37,8 @@
   has the same machine code as one built with Visual Studio.
 - The set-up since issue 9 (European disc, extracted): with Visual Studio's clang 22 and with the compiler downloaded, each game
   then 35 seconds without a window; and an update with one source file changed and dated two days back, which was compiled.
+- An update from 0.1.14 (European disc): the menu says Update, and its button compiles the game again without the disc; `--play`
+  returns 22 until then. In the updated game Hide Eye Icon hides the eye in Cybil's car, where the game shows it itself. In a window.
 - The American disc (R5WEA4): set-up from a WBFS image; start, menus with "Quit to Desktop", a new profile, a new game up to
   the first therapy scene, a save made with the European disc continued in the streets, flashlight, walking, the phone's
   camera, the pause menu; 60 and 120 pictures a second; the first screens in English, French and Spanish.
@@ -59,6 +61,7 @@
 - The set-up in a time zone west of the release's (issue 9): reproduced and mended with files dated three hours ahead, not yet
   by the player.
 - The set-up from CISO, GCZ and WIA images.
+- Whether RecompLauncher offers Set Up again after the exit code 22.
 - On the American disc: pursuers, obstacles, dials, mementos, the other phone functions and HD textures. Their addresses were
   carried over from the European disc by comparing the two programs, but were not tried in play.
 - Most of the game after the first street, and whole chases from start to end.

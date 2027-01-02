@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.1.26
 
 - After an update, the menu now says "Update" until the game is compiled again. Before, it still said "Play" and started the
   old game without a word, in which new settings such as Hide Eye Icon did nothing.
