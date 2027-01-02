@@ -219,6 +219,9 @@ if(SHSM_GENERATED_SOURCES)
   add_executable(shsm_game launcher/main.cpp launcher/selftest.cpp launcher/window.cpp)
   target_link_libraries(shsm_game PRIVATE shsm_runtime shsm_guest user32 gdi32)
   target_compile_definitions(shsm_game PRIVATE SHSM_HAVE_GENERATED=1)
+  # the version in the first line of the log; build.ps1 configures each time, so an update is seen
+  file(STRINGS VERSION SHSM_VERSION LIMIT_COUNT 1)
+  set_source_files_properties(launcher/main.cpp PROPERTIES COMPILE_DEFINITIONS "SHSM_VERSION=\"${SHSM_VERSION}\"")
   shsm_icon(shsm_game "${SHSM_GAME_ICON}")
 else()
   message(STATUS "No generated guest code in ${SHSM_GENERATED_DIR}: shsm_game.exe is not built "

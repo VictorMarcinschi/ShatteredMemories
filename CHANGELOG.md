@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased
+
+- After an update, the menu now says "Update" until the game is compiled again. Before, it still said "Play" and started the
+  old game without a word, in which new settings such as Hide Eye Icon did nothing.
+- The first line of the log names the game's version.
+
 ## 0.1.25
 
 - The set-up no longer uses a Visual Studio whose Clang is older than version 22, such as Visual Studio 2022's: a game built with
