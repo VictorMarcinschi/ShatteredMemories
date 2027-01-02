@@ -52,7 +52,24 @@ Paths find_paths(const std::string& user) {
   return p;
 }
 
-bool game_ready(const Paths& p) { return exists(p.game) && exists(p.disc + "\\sys\\main.dol"); }
+namespace {
+bool built(const Paths& p) { return exists(p.game) && exists(p.disc + "\\sys\\main.dol"); }
+std::string ready_file(const Paths& p) { return p.root + "\\gamedata\\ready.txt"; }  // the version, written last by setup.ps1
+std::string first_word(const std::string& file) {
+  char b[64] = {};
+  if (FILE* f = _wfopen(wide(file).c_str(), L"rb")) {
+    if (std::fscanf(f, "%63s", b) != 1) b[0] = 0;
+    std::fclose(f);
+  }
+  return b;
+}
+}  // namespace
+
+bool game_outdated(const Paths& p) {
+  return built(p) && exists(p.root + "\\prebuilt\\shaders") && first_word(ready_file(p)) != first_word(p.root + "\\VERSION");
+}
+bool game_ready(const Paths& p) { return built(p) && !game_outdated(p); }
+void forget_ready(const Paths& p) { DeleteFileW(wide(ready_file(p)).c_str()); }
 
 bool launch_game(const Paths& p, const std::string& extra, Launch* out, std::string* err) {
   std::error_code ec;

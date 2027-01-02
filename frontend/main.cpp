@@ -205,6 +205,7 @@ struct App {
   bool game_running = false;
   Setup setup;
   std::string pack;  // the HD texture pack chosen on the Set Up page
+  bool preview_update = false;  // --preview: the pages as after an update
 
   // ---- values ----
   std::string value(const st::Setting& s) const {
@@ -279,7 +280,8 @@ struct App {
     toast_color = c;
     toast_until = time + secs;
   }
-  bool ready() const { return game_ready(paths); }
+  bool outdated() const { return preview_update || game_outdated(paths); }
+  bool ready() const { return !preview_update && game_ready(paths); }
   // The icon set-up made from the player's disc, once it is there; until then the project's own.
   void disc_icon() {
     const std::wstring file = wide(paths.root + "/gamedata/icon.ico");
@@ -290,7 +292,7 @@ struct App {
     }
   }
   std::vector<std::string> home_items() const {
-    return {ready() ? "Play" : "Set Up", "Settings", "Controls", "Quit"};
+    return {ready() ? "Play" : outdated() ? "Update" : "Set Up", "Settings", "Controls", "Quit"};
   }
   void go(Page p) {
     if (page == Page::Home) home_sel = sel;
@@ -306,7 +308,7 @@ struct App {
       case Page::Home: return int(home_items().size());
       case Page::Settings: return int(st::table().size());
       case Page::Controls: return in::kActions;
-      case Page::Setup: return setup.state == Setup::kIdle || setup.state == Setup::kFailed ? 4 : 1;
+      case Page::Setup: return setup.state == Setup::kIdle || setup.state == Setup::kFailed ? (outdated() ? 2 : 4) : 1;
       default: return 1;
     }
   }
@@ -338,8 +340,12 @@ struct App {
       case Page::Setup:
         if (setup.state == Setup::kRunning) break;
         if (setup.state == Setup::kDone) go(Page::Home);
+        else if (outdated()) {
+          if (sel == 1) read_licences();
+          else setup.start(paths, "", "", {true, true, true}), sel = 0;  // from the files kept; the page says what it accepts
+        }
         else if (sel == 3) pick_archive(hwnd, "Your HD texture pack (optional)", &pack);
-        else if (sel == 2) for (const wchar_t* url : kLicences) ShellExecuteW(hwnd, L"open", url, nullptr, nullptr, SW_SHOWNORMAL);
+        else if (sel == 2) read_licences();
         else choose_disc(sel == 1);
         break;
     }
@@ -374,6 +380,9 @@ struct App {
     CloseHandle(running.process);
     game_running = false;
     if (code) say("The game stopped: " + exit_reason(running, code), kRed, 20);
+  }
+  void read_licences() {
+    for (const wchar_t* url : kLicences) ShellExecuteW(hwnd, L"open", url, nullptr, nullptr, SW_SHOWNORMAL);
   }
   void choose_disc(bool folder) {
     std::string disc;
@@ -427,7 +436,8 @@ struct App {
       c.text(1, items[size_t(i)], 164, y, 46, with_alpha(f ? kLight : kDim, a), 0, 1);
       hits.push_back({130, y - 46, 520, 64, kIdHome + i});
     }
-    if (!ready()) c.text(0, "The game is made on this PC from your own disc. Set it up once to play.", 164, 926, 26, with_alpha(kText, a));
+    if (!ready()) c.text(0, outdated() ? "This is a new version. The game has to be compiled again before you can play; your disc is not needed."
+                                     : "The game is made on this PC from your own disc. Set it up once to play.", 164, 926, 26, with_alpha(kText, a));
     hints(c, {{"Enter", "A", "Cross", "Select"}, {"F11", "", "", "Fullscreen"}});
   }
   void draw_settings(Canvas& c, float a) {
@@ -519,28 +529,38 @@ struct App {
     hints(c, {{"Enter", "A", "Cross", "Change"}, {"R", "Y", "Triangle", "Defaults"}, {"Esc", "B", "Circle", "Back"}});
   }
   void draw_setup(Canvas& c, float a) {
-    header(c, "Set Up", a);
+    const bool update = outdated();
+    header(c, update ? "Update" : "Set Up", a);
     light(1100, 480);
     float y = 260;
     auto para = [&](const std::string& s, uint32_t col_) {
       for (const std::string& l : c.wrap(0, s, 28, 1150)) c.text(0, l, 160, y, 28, with_alpha(col_, a)), y += 40;
       y += 18;
     };
-    if (setup.state == Setup::kIdle || setup.state == Setup::kFailed) {
+    auto buttons = [&](std::initializer_list<const char*> labels) {
+      int i = 0;
+      for (const char* label : labels) {
+        const float x = 150 + float(i) * 390;
+        const uint32_t col_ = with_alpha(i == sel ? kLight : kDim, a);
+        c.panel(x, y, 370, 66, col_, 6, 2, 0, i == sel ? 0.10f : 0.0f);
+        c.text(1, label, x + 185, y + 44, 32, col_, 1);
+        hits.push_back({x, y, 370, 66, kIdHome + i++});
+      }
+      y += 110;
+    };
+    if (update && (setup.state == Setup::kIdle || setup.state == Setup::kFailed)) {
+      para("This is a new version, but the game on this PC was compiled by an older one. It has to be compiled again to get the changes and the new settings.", kText);
+      para("Your disc is not needed, and your saves and settings stay. The set-up may download Microsoft's compiler and SDK (130 MB) into the game's folder. "
+           "Updating accepts Microsoft's licences.", kText);
+      if (setup.state == Setup::kFailed) para(setup.text, kRed);
+      buttons({"Update now", "Read the licences"});
+    } else if (setup.state == Setup::kIdle || setup.state == Setup::kFailed) {
       para("This program contains nothing from the game. It turns your own copy into a Windows program, on this PC, once.", kText);
       para("You need the European or the American disc of the Wii game (SHLPA4, R5WEA4): a disc image (ISO, RVZ, WBFS), or the folder of its extracted Data Partition.", kText);
       para("The game is compiled on this PC. The set-up downloads what is missing into the game's folder: Microsoft's compiler and SDK "
            "(130 MB) and Dolphin's disc tool (20 MB). Nothing is installed in Windows. Choosing your disc accepts Microsoft's licences.", kText);
       if (setup.state == Setup::kFailed) para(setup.text, kRed);
-      const char* const buttons[] = {"Choose disc image", "Choose folder", "Read the licences", "HD texture pack..."};
-      for (int i = 0; i < 4; ++i) {
-        const float x = 150 + float(i) * 390;
-        const uint32_t col_ = with_alpha(i == sel ? kLight : kDim, a);
-        c.panel(x, y, 370, 66, col_, 6, 2, 0, i == sel ? 0.10f : 0.0f);
-        c.text(1, buttons[i], x + 185, y + 44, 32, col_, 1);
-        hits.push_back({x, y, 370, 66, kIdHome + i});
-      }
-      y += 110;
+      buttons({"Choose disc image", "Choose folder", "Read the licences", "HD texture pack..."});
       para(pack.empty() ? "Optional: your own HD texture pack for the Wii version, made for Dolphin (.rar, .zip, .7z). Choose it first." : "HD textures: " + pack, kDim);
     } else {
       para(setup.state == Setup::kDone ? "Everything is ready." : setup.text, kText);
@@ -779,6 +799,11 @@ int previews(App& app, const std::string& dir) {
   shot("setup_running");
   app.setup.state = Setup::kFailed, app.setup.text = "This is the disc RSBE01. The game needs the European (SHLPA4) or the American disc (R5WEA4) of Silent Hill: Shattered Memories for the Wii.";
   shot("setup_failed");
+  app.preview_update = true, app.setup.state = Setup::kIdle;
+  app.go(Page::Home);
+  shot("home_update");
+  app.go(Page::Setup);
+  shot("setup_update");
   return bad ? 1 : 0;
 }
 
@@ -818,6 +843,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   if (play) {
     std::string err;
     Launch l;
+    if (game_outdated(app.paths)) {
+      forget_ready(app.paths);
+      return kExitOutdated;
+    }
     if (!game_ready(app.paths)) return kExitNotBuilt;
     if (!launch_game(app.paths, extra, &l, &err)) {
       MessageBoxW(nullptr, wide(err).c_str(), wide(kName).c_str(), MB_ICONERROR);

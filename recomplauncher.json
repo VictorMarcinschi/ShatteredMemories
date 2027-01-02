@@ -1244,6 +1244,7 @@
   ],
   "exit_codes": {
     "20": "The game isn't built on this PC yet. Press Set Up on its page.",
+    "22": "This is a new version, and the game still has to be compiled again. Press Set Up on its page; your disc is not needed.",
     "21": "Windows could not start the game program. A virus scanner may have removed it: set the game up again."
   },
   "system": {
